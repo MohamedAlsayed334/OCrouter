@@ -5,6 +5,9 @@ let state = {
   pools: [],
   models: [],
   modelQuery: "",
+  testingModels: new Set(),
+  testResults: new Map(),
+  testingAll: false,
   loading: false,
   error: null,
 };
@@ -115,13 +118,29 @@ function render(container, ctx) {
               <th>Model</th>
               <th>Full ID</th>
               <th>Status</th>
-              <th class="td-actions">Enabled</th>
+              <th>Test</th>
+              <th class="td-actions">Actions</th>
             </tr>
           </thead>
           <tbody>
             ${models
-              .map(
-                (m) => `
+              .map((m) => {
+                const isTesting = state.testingModels.has(m.id);
+                const result = state.testResults.get(m.id);
+                let testCell;
+                if (isTesting) {
+                  testCell = `<span class="badge badge-subtle"><span class="spinner spinner-sm"></span> Testing…</span>`;
+                } else if (result?.ok) {
+                  const title = result.note ? ` title="${ui.esc(result.note)}"` : "";
+                  testCell = `<span class="badge badge-ok"${title}>OK · ${ui.esc(ui.formatLatency(result.latencyMs))}</span>`;
+                } else if (result && !result.ok) {
+                  const errText = result.error || "Test failed";
+                  const label = result.latencyMs ? `Failed · ${ui.formatLatency(result.latencyMs)}` : "Failed";
+                  testCell = `<span class="badge badge-err" title="${ui.esc(errText)}">${ui.esc(label)}</span><div class="test-result err small" title="${ui.esc(errText)}">${ui.esc(errText.length > 72 ? `${errText.slice(0, 72)}…` : errText)}</div>`;
+                } else {
+                  testCell = `<span class="muted small">—</span>`;
+                }
+                return `
               <tr>
                 <td><code class="mono">${ui.esc(m.id)}</code></td>
                 <td class="muted"><code class="mono">${ui.esc(m.fullId || `oc/${m.id}`)}</code></td>
@@ -130,15 +149,28 @@ function render(container, ctx) {
                     ${m.enabled ? "Enabled" : "Disabled"}
                   </span>
                 </td>
+                <td>${testCell}</td>
                 <td class="td-actions">
-                  <label class="switch" title="${m.enabled ? "Disable model" : "Enable model"}">
-                    <input type="checkbox" data-action="toggle-model" data-id="${ui.esc(m.id)}" ${m.enabled ? "checked" : ""} />
-                    <span class="switch-track"></span>
-                  </label>
+                  <div class="row" style="justify-content:flex-end;flex-wrap:nowrap">
+                    <button
+                      type="button"
+                      class="btn btn-sm"
+                      data-action="test-model"
+                      data-id="${ui.esc(m.id)}"
+                      ${!m.enabled || isTesting || state.testingAll ? "disabled" : ""}
+                      title="${!m.enabled ? "Enable model to test" : isTesting ? "Testing…" : `Test ${m.fullId || `oc/${m.id}`}`}"
+                    >
+                      ${isTesting ? "Testing…" : "Test"}
+                    </button>
+                    <label class="switch" title="${m.enabled ? "Disable model" : "Enable model"}">
+                      <input type="checkbox" data-action="toggle-model" data-id="${ui.esc(m.id)}" ${m.enabled ? "checked" : ""} />
+                      <span class="switch-track"></span>
+                    </label>
+                  </div>
                 </td>
               </tr>
-            `
-              )
+            `;
+              })
               .join("")}
           </tbody>
         </table>
@@ -168,15 +200,25 @@ function render(container, ctx) {
       <div class="row-between" style="margin-bottom:12px">
         <div>
           <h2 class="card-title" style="margin:0">Models</h2>
-          <p class="card-subtitle" style="margin:2px 0 0">${enabledCount} of ${state.models.length} enabled. Toggles take effect immediately on <code>/v1/models</code>.</p>
+          <p class="card-subtitle" style="margin:2px 0 0">${enabledCount} of ${state.models.length} enabled. Disabling a model hides it from <code>/v1/models</code> and blocks requests to it.</p>
         </div>
-        <input
-          type="search"
-          class="input input-sm"
-          data-action="filter-models"
-          placeholder="Filter models…"
-          value="${ui.esc(state.modelQuery)}"
-        />
+        <div class="row">
+          <button
+            type="button"
+            class="btn btn-sm"
+            data-action="test-all-models"
+            ${state.testingAll || !models.some((m) => m.enabled) ? "disabled" : ""}
+          >
+            ${state.testingAll ? "Testing…" : "Test enabled"}
+          </button>
+          <input
+            type="search"
+            class="input input-sm"
+            data-action="filter-models"
+            placeholder="Filter models…"
+            value="${ui.esc(state.modelQuery)}"
+          />
+        </div>
       </div>
       ${modelsHtml}
     </div>
@@ -374,6 +416,43 @@ function bind(container, ctx) {
     });
   }
 
+  for (const btn of container.querySelectorAll('[data-action="test-model"]')) {
+    btn.addEventListener("click", async () => {
+      const id = btn.dataset.id;
+      if (!id || state.testingModels.has(id)) return;
+      await runModelTest(id, container, ctx);
+    });
+  }
+
+  container.querySelector('[data-action="test-all-models"]')?.addEventListener("click", async () => {
+    if (state.testingAll) return;
+    const targets = filteredModels().filter((m) => m.enabled).map((m) => m.id);
+    if (!targets.length) return;
+    state.testingAll = true;
+    render(container, ctx);
+    let okCount = 0;
+    let failCount = 0;
+    try {
+      const queue = [...targets];
+      const workers = Array.from({ length: Math.min(3, queue.length) }, async () => {
+        while (queue.length) {
+          const id = queue.shift();
+          const res = await runModelTest(id, container, ctx, { silent: true });
+          if (res?.ok) okCount++;
+          else failCount++;
+        }
+      });
+      await Promise.all(workers);
+      ui.toast(
+        `Tested ${targets.length} model${targets.length === 1 ? "" : "s"}: ${okCount} ok, ${failCount} failed`,
+        failCount > 0 ? "err" : "ok"
+      );
+    } finally {
+      state.testingAll = false;
+      render(container, ctx);
+    }
+  });
+
   for (const toggle of container.querySelectorAll('[data-action="toggle-model"]')) {
     toggle.addEventListener("change", async () => {
       const id = toggle.dataset.id;
@@ -382,6 +461,7 @@ function bind(container, ctx) {
       try {
         const res = await api.patch("/api/opencode/models", { id, enabled: next });
         if (Array.isArray(res?.models)) state.models = res.models;
+        if (!next) state.testResults.delete(id);
         ui.toast(`${id} ${next ? "enabled" : "disabled"}`, "ok");
         render(container, ctx);
       } catch (err) {
@@ -392,6 +472,32 @@ function bind(container, ctx) {
       }
     });
   }
+}
+
+async function runModelTest(id, container, ctx, { silent = false } = {}) {
+  const { api, ui } = ctx;
+  state.testingModels.add(id);
+  render(container, ctx);
+  let result;
+  try {
+    result = await api.post("/api/models/test", { model: `oc/${id}` });
+    state.testResults.set(id, result);
+    if (!silent) {
+      if (result?.ok) {
+        ui.toast(`${id} ok (${ui.formatLatency(result.latencyMs)})`, "ok");
+      } else {
+        ui.toast(`${id} failed: ${result?.error || "Unknown error"}`, "err");
+      }
+    }
+  } catch (err) {
+    result = { ok: false, latencyMs: 0, status: err?.status || null, error: err?.message || "Test failed" };
+    state.testResults.set(id, result);
+    if (!silent) ui.toast(`${id} failed: ${result.error}`, "err");
+  } finally {
+    state.testingModels.delete(id);
+    render(container, ctx);
+  }
+  return result;
 }
 
 export async function load(container, ctx) {

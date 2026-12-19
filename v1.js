@@ -130,16 +130,23 @@ export async function authenticateApiKey(req, res) {
   return keyRow;
 }
 
+function normalizeModelKey(raw) {
+  return baseModelId(parseModel(raw) || raw).toLowerCase();
+}
+
 function isDisabledModel(disabledByAlias, model) {
-  const base = baseModelId(model);
+  const base = normalizeModelKey(model);
+  if (!base) return false;
   for (const alias of [PROVIDER_ALIAS, PROVIDER_ID]) {
     const list = disabledByAlias?.[alias];
-    if (Array.isArray(list) && list.includes(base)) return true;
+    if (Array.isArray(list) && list.some((entry) => normalizeModelKey(entry) === base)) {
+      return true;
+    }
   }
   return false;
 }
 
-function keyAllowsModel(keyRow, model) {
+export function keyAllowsModel(keyRow, model) {
   const access = keyRow?.access;
   if (!access?.restricted) return true;
   const bare = baseModelId(model).toLowerCase();

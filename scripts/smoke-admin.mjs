@@ -68,6 +68,7 @@ function runChecks(baseUrl, proxyPort, mockTargetUrl) {
       ["DELETE", "/api/opencode/connections/fake"],
       ["GET", "/api/opencode/models"],
       ["PATCH", "/api/opencode/models", { id: "big-pickle", enabled: false }],
+      ["POST", "/api/models/test", { model: "oc/big-pickle" }],
       ["GET", "/api/proxy-pools"],
       ["POST", "/api/proxy-pools", { name: "p", proxyUrl: "http://127.0.0.1:8080" }],
       ["PATCH", "/api/proxy-pools/fake", { name: "q" }],
@@ -82,7 +83,7 @@ function runChecks(baseUrl, proxyPort, mockTargetUrl) {
       assert.equal(r.status, 401, `expected 401 unauth for ${m} ${p}, got ${r.status}`);
       assert.equal(typeof r.json?.error, "string", `expected { error } shape for ${m} ${p}`);
     }
-    console.log("  ok: all 19 admin routes return 401 when unauthenticated");
+    console.log("  ok: all 20 admin routes return 401 when unauthenticated");
 
     // 2. Login
     const login = await req("POST", "/api/auth/login", { password: ADMIN_PASSWORD });
@@ -262,12 +263,32 @@ function runChecks(baseUrl, proxyPort, mockTargetUrl) {
     assert.equal(v1Disabled.status, 200);
     assert.ok(!v1Disabled.json.data.some((m) => m.id === "oc/big-pickle"), "disabled model must disappear from /v1/models");
 
+    const disabledChat = await req("POST", "/v1/chat/completions", {
+      model: "oc/big-pickle",
+      messages: [{ role: "user", content: "hi" }],
+    }, { authorization: `Bearer ${fullKey}` });
+    assert.equal(disabledChat.status, 404, "disabled model must be rejected with 404 on /v1/chat/completions");
+
+    const disabledTest = await req("POST", "/api/models/test", { model: "oc/big-pickle" });
+    assert.equal(disabledTest.status, 200);
+    assert.equal(disabledTest.json.ok, false, "disabled model test must fail");
+    assert.equal(disabledTest.json.status, 404, "disabled model test must report 404");
+
     const enableRes = await req("PATCH", "/api/opencode/models", { id: "big-pickle", enabled: true });
     assert.equal(enableRes.status, 200);
     const v1Reenabled = await req("GET", "/v1/models", undefined, { authorization: `Bearer ${fullKey}` });
     assert.equal(v1Reenabled.status, 200);
     assert.ok(v1Reenabled.json.data.some((m) => m.id === "oc/big-pickle"), "re-enabled model must reappear in /v1/models");
-    console.log("  ok: OpenCode model toggle persists and immediately affects GET /v1/models");
+
+    const badTest = await req("POST", "/api/models/test", {});
+    assert.equal(badTest.status, 400);
+
+    const enabledTest = await req("POST", "/api/models/test", { model: "oc/big-pickle" });
+    assert.equal(enabledTest.status, 200);
+    assert.equal(enabledTest.json.ok, true, `expected enabled model test to pass, got ${enabledTest.text}`);
+    assert.equal(enabledTest.json.status, 200);
+    assert.equal(typeof enabledTest.json.latencyMs, "number");
+    console.log("  ok: OpenCode model toggle blocks /v1/models, /v1/chat/completions, and /api/models/test; enabled test passes");
 
     // Trigger one error usage log too (missing model -> 400)
     const errReq = await req("POST", "/v1/chat/completions", {}, { authorization: `Bearer ${fullKey}` });
@@ -332,6 +353,23 @@ async function main() {
       });
       res.writeHead(200, { "content-type": "application/json", "content-length": Buffer.byteLength(body) });
       return res.end(body);
+    }
+    if (req.url === "/inference/v1/chat/completions") {
+      const chunk = (delta, finish = null, usage = undefined, id = "chatcmpl-test") => ({
+        id,
+        object: "chat.completion.chunk",
+        created: 1,
+        model: "big-pickle",
+        choices: [{ index: 0, delta, finish_reason: finish }],
+        ...(usage ? { usage } : {}),
+      });
+      const sse =
+        `data: ${JSON.stringify(chunk({ role: "assistant", content: "" }))}\n\n` +
+        `data: ${JSON.stringify(chunk({ content: "pong" }))}\n\n` +
+        `data: ${JSON.stringify(chunk({}, "stop", { prompt_tokens: 2, completion_tokens: 1, total_tokens: 3 }))}\n\n` +
+        `data: [DONE]\n\n`;
+      res.writeHead(200, { "content-type": "text/event-stream" });
+      return res.end(sse);
     }
     if (req.url?.startsWith("/ip")) {
       const body = JSON.stringify({ ip: "203.0.113.42" });

@@ -227,6 +227,7 @@ register("PATCH", "/api/opencode/connections/:id", admin.handleUpdateConnection,
 register("DELETE", "/api/opencode/connections/:id", admin.handleDeleteConnection, { admin: true });
 register("GET", "/api/opencode/models", admin.handleGetModels, { admin: true });
 register("PATCH", "/api/opencode/models", admin.handleUpdateModels, { admin: true });
+register("POST", "/api/models/test", admin.handleTestModel, { admin: true });
 
 register("GET", "/api/proxy-pools", admin.handleListProxyPools, { admin: true });
 register("POST", "/api/proxy-pools", admin.handleCreateProxyPool, { admin: true });

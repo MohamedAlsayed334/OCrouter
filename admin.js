@@ -41,6 +41,7 @@ import {
   PROVIDER_ALIAS,
   parseModel,
   baseModelId,
+  keyAllowsModel,
   fetchLiveOpencodeModels,
 } from "./v1.js";
 
@@ -620,6 +621,145 @@ export function createAdminHandlers({ host, port }) {
   }
 
   // -------------------------------------------------------------------------
+  // 2b. Single-model ping test (ported from OCrouter /api/models/test)
+  // -------------------------------------------------------------------------
+  function pickInternalTestApiKey(keys, model) {
+    const now = Date.now();
+    const activeKeys = (Array.isArray(keys) ? keys : []).filter((k) => {
+      if (!k || k.isActive === false || !k.key) return false;
+      if (k.expiresAt && new Date(k.expiresAt).getTime() <= now) return false;
+      return true;
+    });
+    const unrestricted = activeKeys.find((k) => !k.access?.restricted);
+    if (unrestricted) return unrestricted.key;
+    for (const key of activeKeys) {
+      if (keyAllowsModel(key, model)) return key.key;
+    }
+    return activeKeys[0]?.key || null;
+  }
+
+  async function handleTestModel(_req, res, ctx) {
+    const b = ctx.body && typeof ctx.body === "object" ? ctx.body : {};
+    const rawModel = typeof b.model === "string" ? b.model.trim() : "";
+    const parsedModel = parseModel(rawModel);
+    if (!parsedModel) return sendError(res, 400, "Model required");
+
+    const fullModel = `${PROVIDER_ALIAS}/${parsedModel}`;
+    const keys = await getApiKeys().catch(() => []);
+    const apiKey = pickInternalTestApiKey(keys, parsedModel);
+    if (!apiKey) {
+      return sendJson(res, 200, {
+        ok: false,
+        latencyMs: 0,
+        status: null,
+        error: "No active API key configured. Create one in the API Keys tab to test models.",
+      });
+    }
+
+    const loopbackHost = !host || host === "0.0.0.0" || host === "::"
+      ? "127.0.0.1"
+      : (host.includes(":") && !host.startsWith("[") ? `[${host}]` : host);
+    const targetUrl = `http://${loopbackHost}:${port}/v1/chat/completions`;
+    const timeoutMs = 15000;
+    const start = Date.now();
+
+    let resp;
+    try {
+      resp = await fetch(targetUrl, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${apiKey}`,
+        },
+        body: JSON.stringify({
+          model: fullModel,
+          // 1024 tokens: reasoning models spend budget on chain-of-thought before
+          // emitting an answer; a tiny probe yields false "no choices" failures.
+          max_tokens: 1024,
+          stream: false,
+          messages: [{ role: "user", content: "hi" }],
+        }),
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+    } catch (e) {
+      const latencyMs = Date.now() - start;
+      const msg = e?.name === "TimeoutError" || e?.name === "AbortError"
+        ? `Timed out after ${timeoutMs}ms`
+        : (e?.message || "Model test failed");
+      return sendJson(res, 200, { ok: false, latencyMs, status: null, error: msg });
+    }
+
+    const latencyMs = Date.now() - start;
+    const rawText = await resp.text().catch(() => "");
+    let parsed = null;
+    try { parsed = rawText ? JSON.parse(rawText) : null; } catch {}
+
+    if (!resp.ok) {
+      const detail = parsed?.error?.message || parsed?.msg || parsed?.message || parsed?.error || rawText;
+      return sendJson(res, 200, {
+        ok: false,
+        latencyMs,
+        status: resp.status,
+        error: `HTTP ${resp.status}${detail ? `: ${String(detail).slice(0, 500)}` : ""}`,
+      });
+    }
+
+    const providerStatus = parsed?.status;
+    const providerMsg = parsed?.msg || parsed?.message;
+    const hasProviderErrorStatus = providerStatus !== undefined
+      && providerStatus !== null
+      && String(providerStatus) !== "200"
+      && String(providerStatus) !== "0";
+    if (hasProviderErrorStatus && providerMsg) {
+      return sendJson(res, 200, {
+        ok: false,
+        latencyMs,
+        status: resp.status,
+        error: `Provider status ${providerStatus}: ${String(providerMsg).slice(0, 240)}`,
+      });
+    }
+
+    if (parsed?.error) {
+      const providerError = parsed?.error?.message || parsed?.error || "Provider returned an error";
+      return sendJson(res, 200, {
+        ok: false,
+        latencyMs,
+        status: resp.status,
+        error: String(providerError).slice(0, 240),
+      });
+    }
+
+    const hasChoices = Array.isArray(parsed?.choices) && parsed.choices.length > 0;
+    const firstChoice = parsed?.choices?.[0] || {};
+    const hasReasoning =
+      firstChoice.message?.reasoning ||
+      firstChoice.message?.reasoning_content ||
+      firstChoice.message?.thinking ||
+      firstChoice.message?.thinking_content;
+    const contentEmpty = !String(firstChoice.message?.content || "").trim();
+    if (hasChoices && firstChoice.finish_reason === "length" && contentEmpty && hasReasoning) {
+      return sendJson(res, 200, {
+        ok: true,
+        latencyMs,
+        error: null,
+        status: resp.status,
+        note: "reasoning-only response (length-limited)",
+      });
+    }
+
+    if (!hasChoices) {
+      return sendJson(res, 200, {
+        ok: false,
+        latencyMs,
+        status: resp.status,
+        error: "Provider returned no completion choices for this model",
+      });
+    }
+
+    sendJson(res, 200, { ok: true, latencyMs, error: null, status: resp.status });
+  }
+
+  // -------------------------------------------------------------------------
   // 3. Proxy Pools (CRUD + on-demand test; no serverless deploy routes)
   // -------------------------------------------------------------------------
   async function handleListProxyPools(_req, res) {
@@ -1090,6 +1230,7 @@ export function createAdminHandlers({ host, port }) {
     handleDeleteConnection,
     handleGetModels,
     handleUpdateModels,
+    handleTestModel,
     handleListProxyPools,
     handleCreateProxyPool,
     handleUpdateProxyPool,
