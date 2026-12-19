@@ -11,6 +11,7 @@ import { getAdapter } from "./src/lib/db/driver.js";
 import { initDb } from "./src/lib/db/index.js";
 import { flushRequestDetails } from "./src/lib/db/repos/requestDetailsRepo.js";
 import { handleV1Models, handleV1Chat } from "./v1.js";
+import { createAdminHandlers } from "./admin.js";
 import { FORMATS } from "./open-sse/translator/formats.js";
 
 // Optional .env support without a dependency (Node >= 22). Silently skipped if absent.
@@ -206,10 +207,36 @@ register("GET", "/api/auth/me", async (req, res) => {
   sendJson(res, 200, { authenticated: auth.isAuthenticated(req) });
 });
 
-// Protected smoke route proving requireAdmin; real admin APIs arrive in Session 3.
+// Protected smoke route proving requireAdmin.
 register("GET", "/api/admin/ping", async (req, res) => {
   sendJson(res, 200, { ok: true });
 }, { admin: true });
+
+// Admin REST APIs (Session 3) — all protected by requireAdmin.
+const admin = createAdminHandlers({ host: HOST, port: PORT });
+
+register("GET", "/api/endpoint", admin.handleGetEndpoint, { admin: true });
+register("GET", "/api/keys", admin.handleListKeys, { admin: true });
+register("POST", "/api/keys", admin.handleCreateKey, { admin: true });
+register("PATCH", "/api/keys/:id", admin.handleUpdateKey, { admin: true });
+register("DELETE", "/api/keys/:id", admin.handleDeleteKey, { admin: true });
+
+register("GET", "/api/opencode/connections", admin.handleListConnections, { admin: true });
+register("POST", "/api/opencode/connections", admin.handleCreateConnection, { admin: true });
+register("PATCH", "/api/opencode/connections/:id", admin.handleUpdateConnection, { admin: true });
+register("DELETE", "/api/opencode/connections/:id", admin.handleDeleteConnection, { admin: true });
+register("GET", "/api/opencode/models", admin.handleGetModels, { admin: true });
+register("PATCH", "/api/opencode/models", admin.handleUpdateModels, { admin: true });
+
+register("GET", "/api/proxy-pools", admin.handleListProxyPools, { admin: true });
+register("POST", "/api/proxy-pools", admin.handleCreateProxyPool, { admin: true });
+register("PATCH", "/api/proxy-pools/:id", admin.handleUpdateProxyPool, { admin: true });
+register("DELETE", "/api/proxy-pools/:id", admin.handleDeleteProxyPool, { admin: true });
+register("POST", "/api/proxy-pools/:id/test", admin.handleTestProxyPool, { admin: true });
+
+register("GET", "/api/usage/stats", admin.handleUsageStats, { admin: true });
+register("GET", "/api/usage/history", admin.handleUsageHistory, { admin: true });
+register("GET", "/api/usage/logs", admin.handleUsageLogs, { admin: true });
 
 // OpenCode routing (Session 2): API-key gated /v1. The /v1/v1/* aliases cover
 // clients that already append /v1 to a base URL ending in /v1.

@@ -11,7 +11,8 @@
     "start": "node server.js",
     "dev": "node server.js",
     "test": "node scripts/smoke-test.mjs",
-    "test:v1": "node scripts/smoke-v1.mjs"
+    "test:v1": "node scripts/smoke-v1.mjs",
+    "test:admin": "node scripts/smoke-admin.mjs"
   },
   "dependencies": {
     "sql.js": "^1.14.1",

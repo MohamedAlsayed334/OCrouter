@@ -80,7 +80,7 @@ export function parseModel(raw) {
   return m || null;
 }
 
-function baseModelId(model) {
+export function baseModelId(model) {
   return String(model || "").replace(/\([^()]+\)\s*$/, "").trim();
 }
 
@@ -526,7 +526,7 @@ function usageFromBody(body) {
 const KNOWN_FREE = new Set(["big-pickle"]);
 const DEAD_MODELS = new Set(["deepseek-v4-flash-free"]);
 
-async function fetchLiveOpencodeModels() {
+export async function fetchLiveOpencodeModels() {
   const url = `${PROVIDERS.opencode?.baseUrl || "https://opencode.ai"}/zen/v1/models`;
   const res = await fetch(url, {
     headers: { "x-opencode-client": "desktop" },

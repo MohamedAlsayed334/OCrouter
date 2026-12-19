@@ -11,7 +11,7 @@ in the issue files map to this repo's root.
 |---|---|---|
 | 1 | Core extraction, slim server skeleton, DB layer, password auth, static serving, health | **Done** |
 | 2 | OpenCode routing (`/v1`) + API-key gate | **Done** |
-| 3 | Admin REST APIs | Not started |
+| 3 | Admin REST APIs | **Done** |
 | 4 | Static frontend (multi-file) | Placeholder only (`public/index.html`) |
 | 5 | Cleanup, packaging, verification | Not started |
 
@@ -21,9 +21,11 @@ in the issue files map to this repo's root.
 server.js                  node:http server + router table + graceful shutdown
 auth.js                    scrypt password verify + HMAC session cookie + requireAdmin()
 v1.js                      OpenCode /v1 routing, API-key gate, proxy resolution, usage hook
+admin.js                   Admin REST API handlers (keys, endpoint, opencode, proxy-pools, usage)
 public/index.html          placeholder (Session 4 replaces it)
 scripts/smoke-test.mjs     `npm test` — boots a scratch server and checks Session 1 contract
 scripts/smoke-v1.mjs       `npm run test:v1` — mock-upstream /v1 auth, routing, stream & usage checks
+scripts/smoke-admin.mjs    `npm run test:admin` — verifies all admin REST APIs, auth, CRUD, test & usage
 open-sse/                  OpenCode executor, TLS client, fingerprint & transitive deps (77 files)
 src/mitm/antigravityIdeVersion.js  transitive helper imported by open-sse
 src/lib/dataDir.js         DATA_DIR resolution (from OCrouter/src/lib/dataDir.js)
@@ -171,3 +173,265 @@ rejection on all 4 `/v1` routes (missing/bad/disabled key), `GET /v1/models`
 fingerprint tools and session headers, streaming SSE passthrough, non-streaming
 aggregation, clean SIGTERM exit, and `usageHistory` persistence with tokens +
 `meta`.
+
+`npm run test:admin` (`scripts/smoke-admin.mjs`) verifies all Session 3 admin
+REST APIs against a scratch `DATA_DIR` and local mock upstream/proxy: `401`
+rejection on every admin route when unauthenticated, `GET /api/endpoint`, full
+API key CRUD (plaintext returned only on create, masked on list/update,
+`lastUsedAt` populated), OpenCode connection CRUD + secret masking +
+`proxyPoolId` set/clear, OpenCode model list + toggle affecting `GET /v1/models`,
+proxy pool CRUD + credential masking + on-demand `POST /api/proxy-pools/:id/test`
+(pass + timeout/fail) + TLS session cache reset on update/delete + safe
+reference clearing on delete, usage stats/history/paginated logs filtering, and
+`404` on excluded routes (`/api/usage/stream`, deploy routes).
+
+## Session 3 — Admin REST API Contract (for Session 4 Frontend)
+
+Every route below requires the `ocrouter_session` cookie (from `POST /api/auth/login`).
+Unauthenticated requests return `401 { "error": "unauthorized" }`.
+Errors consistently return `{ "error": "<message>" }` with appropriate HTTP status (`400`, `401`, `404`, `409`, `500`).
+
+### Endpoint & API Keys
+
+#### `GET /api/endpoint`
+Response `200`:
+```json
+{
+  "host": "0.0.0.0",
+  "port": 20128,
+  "baseUrl": "http://localhost:20128/v1",
+  "baseUrls": ["http://localhost:20128/v1", "http://127.0.0.1:20128/v1"],
+  "activeApiKeyCount": 2,
+  "totalApiKeyCount": 3,
+  "routing": {
+    "provider": "opencode",
+    "alias": "oc",
+    "activeConnections": 1,
+    "usingPublicFallback": false,
+    "upstreamBaseUrl": "https://opencode.ai"
+  }
+}
+```
+
+#### `GET /api/keys`
+Response `200`:
+```json
+{
+  "keys": [
+    {
+      "id": "uuid",
+      "name": "My App",
+      "keyMasked": "sk-abcd1***ef23",
+      "isActive": true,
+      "createdAt": "2026-12-19T21:00:00.000Z",
+      "lastUsedAt": "2026-12-19T21:05:00.000Z",
+      "expiresAt": null,
+      "access": { "restricted": false, "allow": [] }
+    }
+  ]
+}
+```
+
+#### `POST /api/keys`
+Request body: `{ "name": "My App", "expiresAt": null, "access": { "restricted": false, "allow": [] } }` (`expiresAt` and `access` optional).
+Response `201` (plaintext `key` is returned **once** on creation only):
+```json
+{
+  "id": "uuid",
+  "name": "My App",
+  "key": "sk-<machineId>-<keyId>-<crc8>",
+  "keyMasked": "sk-abcd1***ef23",
+  "isActive": true,
+  "createdAt": "2026-12-19T21:00:00.000Z",
+  "lastUsedAt": null,
+  "expiresAt": null,
+  "access": { "restricted": false, "allow": [] }
+}
+```
+
+#### `PATCH /api/keys/:id`
+Request body (any subset): `{ "name": "Renamed", "isActive": false, "expiresAt": null, "access": { "restricted": true, "allow": ["big-pickle"] } }`. (`active` boolean accepted as alias for `isActive`.)
+Response `200`: same masked key object as `GET /api/keys` item. `404` if not found.
+
+#### `DELETE /api/keys/:id`
+Response `200`: `{ "ok": true, "id": "uuid" }`. `404` if not found.
+
+### OpenCode Provider
+
+#### `GET /api/opencode/connections`
+Response `200` (secrets are never returned; only masked/boolean indicators):
+```json
+{
+  "connections": [
+    {
+      "id": "uuid",
+      "provider": "opencode",
+      "authType": "apikey",
+      "name": "Primary",
+      "email": null,
+      "priority": 1,
+      "isActive": true,
+      "proxyPoolId": "pool-uuid",
+      "enabledModels": [],
+      "apiKeyMasked": "oc-live-***1234",
+      "hasApiKey": true,
+      "hasAccessToken": false,
+      "hasRefreshToken": false,
+      "testStatus": null,
+      "lastError": null,
+      "createdAt": "2026-12-19T21:00:00.000Z",
+      "updatedAt": "2026-12-19T21:00:00.000Z"
+    }
+  ]
+}
+```
+
+#### `POST /api/opencode/connections`
+Request body (all fields optional; defaults to public free-lane OAuth connection if no `apiKey`/`accessToken`):
+`{ "name": "Primary", "authType": "apikey", "apiKey": "...", "accessToken": "...", "refreshToken": "...", "email": "...", "priority": 1, "isActive": true, "proxyPoolId": "pool-uuid", "enabledModels": [] }`
+Response `201`: masked connection object. `400` if `proxyPoolId` does not exist; `409` on duplicate apikey name.
+
+#### `PATCH /api/opencode/connections/:id`
+Request body (any subset): `{ "name", "email", "apiKey", "accessToken", "refreshToken", "isActive", "priority", "proxyPoolId" (null/""/"__none__" clears), "enabledModels" }`.
+Response `200`: masked connection object. `404` if not found.
+
+#### `DELETE /api/opencode/connections/:id`
+Response `200`: `{ "ok": true, "id": "uuid" }`. `404` if not found.
+
+#### `GET /api/opencode/models`
+Response `200`:
+```json
+{
+  "models": [
+    { "id": "big-pickle", "fullId": "oc/big-pickle", "enabled": true },
+    { "id": "muse-spark-1.2-contributor-free", "fullId": "oc/muse-spark-1.2-contributor-free", "enabled": false }
+  ]
+}
+```
+
+#### `PATCH /api/opencode/models`
+Request body: `{ "id": "big-pickle", "enabled": false }` (also accepts `"model"` or `"ids": ["a", "b"]`). Immediately affects `GET /v1/models` and `POST /v1/*`.
+Response `200`:
+```json
+{
+  "ok": true,
+  "updated": [{ "id": "big-pickle", "fullId": "oc/big-pickle", "enabled": false }],
+  "models": [{ "id": "big-pickle", "fullId": "oc/big-pickle", "enabled": false }]
+}
+```
+
+### Proxy Pools
+
+Excluded routes (do not exist, return `404`): `cloudflare-deploy`, `deno-deploy`, `netlify-deploy`, `vercel-deploy`.
+
+#### `GET /api/proxy-pools`
+Response `200` (passwords are masked in `proxyUrlMasked`):
+```json
+{
+  "pools": [
+    {
+      "id": "uuid",
+      "name": "EU Residential",
+      "type": "http",
+      "proxyUrlMasked": "http://user:***@1.2.3.4:8080",
+      "protocol": "http",
+      "host": "1.2.3.4",
+      "port": "8080",
+      "username": "user",
+      "hasAuth": true,
+      "noProxy": "localhost",
+      "isActive": true,
+      "strictProxy": false,
+      "testStatus": "active",
+      "lastTestedAt": "2026-12-19T21:05:00.000Z",
+      "lastError": null,
+      "usageCount": 1,
+      "createdAt": "2026-12-19T21:00:00.000Z",
+      "updatedAt": "2026-12-19T21:05:00.000Z"
+    }
+  ]
+}
+```
+
+#### `POST /api/proxy-pools`
+Request body: `{ "name": "EU Residential", "proxyUrl": "http://user:pass@1.2.3.4:8080" }` OR `{ "name": "...", "protocol": "http", "host": "1.2.3.4", "port": 8080, "username": "user", "password": "pass" }`. Optional: `noProxy`, `type`, `isActive`, `strictProxy`.
+Response `201`: masked pool object.
+
+#### `PATCH /api/proxy-pools/:id`
+Request body (any subset): `name`, `proxyUrl` (or `protocol`/`host`/`port`/`username`/`password`), `noProxy`, `type`, `isActive`, `strictProxy`. Resets cached OpenCode TLS sessions when a pool in use changes.
+Response `200`: masked pool object + `"tlsSessionsReset": boolean`. `404` if not found.
+
+#### `DELETE /api/proxy-pools/:id`
+Clears `proxyPoolId` from all referencing connections (and `settings.providerStrategies.opencode` if matched), deletes the pool, and resets cached OpenCode TLS sessions.
+Response `200`: `{ "ok": true, "id": "uuid", "clearedConnections": 1, "tlsSessionsReset": true }`. `404` if not found.
+
+#### `POST /api/proxy-pools/:id/test`
+Request body (optional): `{ "timeoutMs": 6000, "targetUrl": "https://api.ipify.org?format=json" }` (`timeoutMs` clamped `1000..15000`). Persists `testStatus`, `lastTestedAt`, and `lastError` on the pool.
+Response `200`:
+```json
+{ "ok": true, "latencyMs": 142, "status": 200, "ip": "1.2.3.4", "error": null }
+```
+(On failure: `{ "ok": false, "latencyMs": 6002, "status": null, "ip": null, "error": "Timed out after 6000ms" }`.)
+
+### Usage
+
+Excluded route (does not exist, returns `404`): `GET /api/usage/stream` (no SSE).
+
+#### `GET /api/usage/stats?range=all`
+Query param `range` (`today`, `24h`, `7d`, `30d`, `60d`, `all`; default `all`; alias `period`).
+Response `200`:
+```json
+{
+  "range": "all",
+  "totalRequests": 42,
+  "successCount": 40,
+  "errorCount": 2,
+  "totalPromptTokens": 12000,
+  "totalCompletionTokens": 3500,
+  "totalTokens": 15500,
+  "avgLatencyMs": 412,
+  "byModel": [{ "model": "big-pickle", "requests": 42, "success": 40, "errors": 2, "promptTokens": 12000, "completionTokens": 3500, "totalTokens": 15500 }],
+  "byEndpoint": [{ "endpoint": "/v1/chat/completions", "requests": 40, "success": 38, "errors": 2, "totalTokens": 15500 }]
+}
+```
+
+#### `GET /api/usage/history?range=7d`
+Query param `range` (`today`, `24h`, `7d`, `30d`, `60d`, `all`; default `7d`). Hourly buckets (24) for `today`/`24h`, daily buckets otherwise.
+Response `200`:
+```json
+{
+  "range": "7d",
+  "buckets": [
+    { "key": "2026-12-19", "label": "Dec 19", "requests": 10, "success": 9, "errors": 1, "promptTokens": 2000, "completionTokens": 500, "tokens": 2500, "avgLatencyMs": 380 }
+  ]
+}
+```
+
+#### `GET /api/usage/logs?limit=50&offset=0&model=&status=`
+Query params: `limit` (`1..500`, default `50`), `offset` (`>=0`, default `0`), `model` (optional stripped model id), `status` (`ok` or `error`, optional).
+Response `200`:
+```json
+{
+  "logs": [
+    {
+      "id": 42,
+      "timestamp": "2026-12-19T21:05:00.000Z",
+      "provider": "opencode",
+      "model": "big-pickle",
+      "endpoint": "/v1/chat/completions",
+      "connectionId": "noauth",
+      "apiKeyMasked": "sk-abcd1***ef23",
+      "apiKeyName": "My App",
+      "status": "ok",
+      "statusCode": 200,
+      "latencyMs": 390,
+      "promptTokens": 120,
+      "completionTokens": 45,
+      "totalTokens": 165
+    }
+  ],
+  "total": 42,
+  "limit": 50,
+  "offset": 0
+}
+```
