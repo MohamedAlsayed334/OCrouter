@@ -1,7 +1,8 @@
 import { NextResponse } from "next/server";
 import { getProviderConnectionById } from "@/models";
 import { isOpenAICompatibleProvider, isAnthropicCompatibleProvider } from "@/shared/constants/providers";
-import { resolveConnectionProxyConfig, runWithConnectionProxy } from "@/lib/network/connectionProxy";
+import { resolveConnectionProxyConfig } from "@/lib/network/connectionProxy";
+import { proxyAwareFetch } from "open-sse/utils/proxyFetch.js";
 import { getCapabilitiesForModel } from "open-sse/providers/capabilities.js";
 import { getThinkingLevels } from "open-sse/providers/thinkingLevels.js";
 import { FILTERS } from "../../suggested-models/filters.js";
@@ -35,9 +36,7 @@ export async function GET(_request, { params }) {
     const effectiveProxy = await resolveConnectionProxyConfig(connection.providerSpecificData || {});
 
     const fetchWithProxy = (url, init = {}) =>
-      runWithConnectionProxy(effectiveProxy, () =>
-        fetch(url, { ...init, signal: init.signal || AbortSignal.timeout(15000) })
-      );
+      proxyAwareFetch(url, { ...init, signal: init.signal || AbortSignal.timeout(15000) }, effectiveProxy);
 
     if (provider === "opencode") {
       const res = await fetchWithProxy("https://opencode.ai/zen/v1/models", {

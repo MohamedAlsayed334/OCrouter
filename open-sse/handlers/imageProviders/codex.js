@@ -11,7 +11,7 @@ const CODEX_RESPONSES_URL = PROVIDERS["codex"].baseUrl;
 // GPT Image models, for edits too. Reference-image requests go to the native
 // Images edits endpoint, the same one Codex CLI uses. Native has ignored explicit
 // n/size/format controls, so preserve Responses for those requests and older virtual models.
-const CODEX_IMAGES_GENERATIONS_URL = PROVIDER_MEDIA.codex.imageConfig.baseUrl;
+const CODEX_IMAGES_GENERATIONS_URL = PROVIDER_MEDIA.codex?.imageConfig?.baseUrl || "";
 const CODEX_IMAGES_EDITS_URL = CODEX_IMAGES_GENERATIONS_URL.replace(/\/generations$/, "/edits");
 const CODEX_USER_AGENT = `codex_cli_rs/${CODEX_CLI_VERSION}`;
 const CODEX_ORIGINATOR = "codex_cli_rs";

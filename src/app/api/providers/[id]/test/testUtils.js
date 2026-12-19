@@ -1,5 +1,6 @@
 import { getProviderConnectionById, updateProviderConnection } from "@/models";
-import { resolveConnectionProxyConfig, runWithConnectionProxy } from "@/lib/network/connectionProxy";
+import { resolveConnectionProxyConfig } from "@/lib/network/connectionProxy";
+import { proxyAwareFetch } from "open-sse/utils/proxyFetch.js";
 import { testProxyUrl } from "@/lib/network/proxyTest";
 import { isOpenAICompatibleProvider, isAnthropicCompatibleProvider } from "@/shared/constants/providers";
 
@@ -11,9 +12,7 @@ async function testConnectionWithProxy(connection, effectiveProxy) {
   const provider = connection.provider;
 
   const runFetch = (url, init = {}) =>
-    runWithConnectionProxy(effectiveProxy, () =>
-      fetch(url, { ...init, signal: init.signal || AbortSignal.timeout(10000) })
-    );
+    proxyAwareFetch(url, { ...init, signal: init.signal || AbortSignal.timeout(10000) }, effectiveProxy);
 
   if (provider === "opencode") {
     try {

@@ -5,7 +5,7 @@ import { createErrorResult } from "../../utils/error.js";
 import { proxyAwareFetch } from "../../utils/proxyFetch.js";
 import { parseModelVoice } from "./_base.js";
 
-const { baseUrl, defaultModel, defaultVoice, models } = PROVIDER_MEDIA.xai.ttsConfig;
+const { baseUrl, defaultModel, defaultVoice, models } = PROVIDER_MEDIA.xai?.ttsConfig || {};
 const AUDIO_TYPES = new Map([
   ["mp3", "audio/mpeg"],
   ["wav", "audio/wav"],

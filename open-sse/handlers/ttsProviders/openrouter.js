@@ -2,7 +2,7 @@ import { TTS_MODELS_CONFIG } from "../../config/ttsModels.js";
 import { PROVIDER_MEDIA } from "../../providers/index.js";
 import { parseModelVoice, responseToBase64 } from "./_base.js";
 
-const { baseUrl, defaultModel, headers } = PROVIDER_MEDIA.openrouter.ttsConfig;
+const { baseUrl, defaultModel, headers } = PROVIDER_MEDIA.openrouter?.ttsConfig || {};
 const { voices } = TTS_MODELS_CONFIG.openrouter;
 
 export default {
