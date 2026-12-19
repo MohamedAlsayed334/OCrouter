@@ -4,9 +4,87 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>OCRouter</title>
+    <link rel="stylesheet" href="/styles.css" />
   </head>
   <body>
-    <h1>OCRouter</h1>
-    <p>Slim server is running. The dashboard lands in Session 4.</p>
+    <!-- Login View -->
+    <main id="login-view" class="login-view" hidden>
+      <div class="login-card">
+        <div class="brand brand-lg">
+          <span class="brand-mark" aria-hidden="true">OC</span>
+          <span>OCRouter</span>
+        </div>
+        <p class="muted login-sub">Sign in to manage OpenCode routing, API keys, proxy pools, and usage.</p>
+        <form id="login-form" class="stack" autocomplete="off">
+          <label class="field">
+            <span>Admin password</span>
+            <input
+              id="login-password"
+              name="password"
+              type="password"
+              placeholder="Enter password"
+              autocomplete="current-password"
+              required
+            />
+          </label>
+          <div id="login-error" class="alert alert-error" role="alert" hidden></div>
+          <button id="login-submit" type="submit" class="btn btn-primary btn-block">Sign in</button>
+        </form>
+      </div>
+    </main>
+
+    <!-- Boot Loading View -->
+    <div id="boot-view" class="boot-view">
+      <div class="spinner" aria-hidden="true"></div>
+      <span class="muted">Loading OCRouter…</span>
+    </div>
+
+    <!-- App Shell -->
+    <div id="app-view" class="app-shell" hidden>
+      <header class="topbar">
+        <div class="topbar-inner">
+          <div class="brand">
+            <span class="brand-mark" aria-hidden="true">OC</span>
+            <span>OCRouter</span>
+            <span class="badge badge-subtle">slim</span>
+          </div>
+          <nav class="tabs" role="tablist" aria-label="Dashboard sections">
+            <button type="button" class="tab-btn" role="tab" data-tab="keys" aria-selected="false">
+              Endpoint &amp; Keys
+            </button>
+            <button type="button" class="tab-btn" role="tab" data-tab="opencode" aria-selected="false">
+              OpenCode
+            </button>
+            <button type="button" class="tab-btn" role="tab" data-tab="proxies" aria-selected="false">
+              Proxy Pools
+            </button>
+            <button type="button" class="tab-btn" role="tab" data-tab="usage" aria-selected="false">
+              Usage
+            </button>
+          </nav>
+          <div class="topbar-actions">
+            <button id="theme-toggle" type="button" class="btn btn-ghost btn-sm" title="Toggle color theme" aria-label="Toggle color theme">
+              Theme
+            </button>
+            <button id="logout-btn" type="button" class="btn btn-ghost btn-sm">Sign out</button>
+          </div>
+        </div>
+      </header>
+
+      <main class="container">
+        <section id="panel-keys" class="tab-panel" role="tabpanel" hidden></section>
+        <section id="panel-opencode" class="tab-panel" role="tabpanel" hidden></section>
+        <section id="panel-proxies" class="tab-panel" role="tabpanel" hidden></section>
+        <section id="panel-usage" class="tab-panel" role="tabpanel" hidden></section>
+      </main>
+    </div>
+
+    <!-- Modal Root -->
+    <div id="modal-root" class="modal-backdrop" hidden></div>
+
+    <!-- Toast Container -->
+    <div id="toast-root" class="toast-container" aria-live="polite" aria-atomic="false"></div>
+
+    <script type="module" src="/app.js"></script>
   </body>
 </html>

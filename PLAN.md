@@ -12,7 +12,7 @@ in the issue files map to this repo's root.
 | 1 | Core extraction, slim server skeleton, DB layer, password auth, static serving, health | **Done** |
 | 2 | OpenCode routing (`/v1`) + API-key gate | **Done** |
 | 3 | Admin REST APIs | **Done** |
-| 4 | Static frontend (multi-file) | Placeholder only (`public/index.html`) |
+| 4 | Static frontend (multi-file) | **Done** |
 | 5 | Cleanup, packaging, verification | Not started |
 
 ## Folder layout
@@ -22,7 +22,15 @@ server.js                  node:http server + router table + graceful shutdown
 auth.js                    scrypt password verify + HMAC session cookie + requireAdmin()
 v1.js                      OpenCode /v1 routing, API-key gate, proxy resolution, usage hook
 admin.js                   Admin REST API handlers (keys, endpoint, opencode, proxy-pools, usage)
-public/index.html          placeholder (Session 4 replaces it)
+public/                    Multi-file static ES-module UI (zero build step, zero polling)
+  index.html               login view + app shell with 4-tab nav, modal & toast roots
+  styles.css               responsive light/dark CSS (variables, tables, forms, CSS bar chart)
+  api.js                   fetch wrapper (cookies, JSON errors, 401 -> login redirect)
+  app.js                   auth bootstrap, login/logout, lazy tab loader, shared UI helpers
+  tabs/keys.js             Endpoint & Keys tab (copy URLs, create/copy/toggle/revoke keys)
+  tabs/opencode.js         OpenCode tab (connections + proxy pool dropdown, model toggles)
+  tabs/proxies.js          Proxy Pools tab (CRUD + on-demand test with spinner & result)
+  tabs/usage.js            Usage tab (stats, CSS bar chart, paginated logs, manual refresh)
 scripts/smoke-test.mjs     `npm test` — boots a scratch server and checks Session 1 contract
 scripts/smoke-v1.mjs       `npm run test:v1` — mock-upstream /v1 auth, routing, stream & usage checks
 scripts/smoke-admin.mjs    `npm run test:admin` — verifies all admin REST APIs, auth, CRUD, test & usage

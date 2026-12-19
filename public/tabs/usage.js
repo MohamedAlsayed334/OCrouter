@@ -1,0 +1,385 @@
+// Usage tab: summary cards, CSS-only history chart, model/endpoint breakdown,
+// paginated & filterable logs, and explicit Refresh button.
+// Zero background polling timers, zero EventSource/SSE, zero WebSocket.
+
+const RANGES = [
+  { value: "today", label: "Today" },
+  { value: "24h", label: "24h" },
+  { value: "7d", label: "7d" },
+  { value: "30d", label: "30d" },
+  { value: "60d", label: "60d" },
+  { value: "all", label: "All time" },
+];
+
+const PAGE_SIZE = 25;
+
+let state = {
+  range: "7d",
+  stats: null,
+  history: [],
+  logs: [],
+  logsTotal: 0,
+  offset: 0,
+  modelFilter: "",
+  statusFilter: "",
+  loading: false,
+  error: null,
+};
+
+function renderChart(buckets, ui) {
+  if (!buckets.length) {
+    return `<div class="empty-state">No usage history in this range yet.</div>`;
+  }
+  const maxReq = Math.max(1, ...buckets.map((b) => Number(b.requests) || 0));
+  const labelEvery = buckets.length > 16 ? Math.ceil(buckets.length / 10) : 1;
+
+  return `
+    <div class="bar-chart" role="img" aria-label="Request volume chart">
+      ${buckets
+        .map((b, idx) => {
+          const total = Number(b.requests) || 0;
+          const ok = Number(b.success) || 0;
+          const err = Number(b.errors) || 0;
+          const heightPct = total > 0 ? Math.max(4, Math.round((total / maxReq) * 100)) : 0;
+          const okPct = total > 0 ? Math.round((ok / total) * 100) : 0;
+          const errPct = total > 0 ? 100 - okPct : 0;
+          const showLabel = idx % labelEvery === 0 || idx === buckets.length - 1;
+          const tip = `${b.label}: ${total} req (${ok} ok, ${err} err) · ${ui.formatNumber(b.tokens || 0)} tokens`;
+          return `
+            <div class="bar-col" title="${ui.esc(tip)}">
+              <div class="bar-stack" style="height:${heightPct}%">
+                ${ok > 0 ? `<div class="bar-ok" style="height:${okPct}%"></div>` : ""}
+                ${err > 0 ? `<div class="bar-err" style="height:${errPct}%"></div>` : ""}
+              </div>
+              <span class="bar-label">${showLabel ? ui.esc(b.label) : "&nbsp;"}</span>
+            </div>
+          `;
+        })
+        .join("")}
+    </div>
+    <div class="chart-legend">
+      <span><span class="legend-dot" style="background:var(--accent)"></span>Success</span>
+      <span><span class="legend-dot" style="background:var(--err)"></span>Error</span>
+    </div>
+  `;
+}
+
+function render(container, ctx) {
+  const { ui } = ctx;
+  const s = state.stats;
+  const totalReq = Number(s?.totalRequests) || 0;
+  const okCount = Number(s?.successCount) || 0;
+  const errCount = Number(s?.errorCount) || 0;
+  const successRate = totalReq > 0 ? `${((okCount / totalReq) * 100).toFixed(1)}%` : "—";
+  const pageStart = state.logsTotal === 0 ? 0 : state.offset + 1;
+  const pageEnd = Math.min(state.offset + state.logs.length, state.logsTotal);
+  const hasPrev = state.offset > 0;
+  const hasNext = state.offset + PAGE_SIZE < state.logsTotal;
+
+  const modelOptions = Array.isArray(s?.byModel)
+    ? s.byModel.map((m) => m.model).filter(Boolean)
+    : [];
+
+  let mainContent;
+  if (state.loading && !s) {
+    mainContent = `<div class="card"><div class="loading-state"><span class="spinner"></span><span>Loading usage data…</span></div></div>`;
+  } else if (state.error) {
+    mainContent = `<div class="alert alert-error">${ui.esc(state.error)}</div>`;
+  } else {
+    mainContent = `
+      <div class="grid-stats">
+        <div class="stat-card">
+          <div class="stat-label">Total requests</div>
+          <div class="stat-value">${ui.formatNumber(totalReq)}</div>
+          <div class="stat-note">Range: ${ui.esc(state.range)}</div>
+        </div>
+        <div class="stat-card">
+          <div class="stat-label">Success rate</div>
+          <div class="stat-value">${ui.esc(successRate)}</div>
+          <div class="stat-note">${ui.formatNumber(okCount)} ok · ${ui.formatNumber(errCount)} errors</div>
+        </div>
+        <div class="stat-card">
+          <div class="stat-label">Total tokens</div>
+          <div class="stat-value">${ui.formatNumber(s?.totalTokens || 0)}</div>
+          <div class="stat-note">${ui.formatNumber(s?.totalPromptTokens || 0)} in · ${ui.formatNumber(s?.totalCompletionTokens || 0)} out</div>
+        </div>
+        <div class="stat-card">
+          <div class="stat-label">Avg latency</div>
+          <div class="stat-value">${ui.esc(ui.formatLatency(s?.avgLatencyMs))}</div>
+          <div class="stat-note">Across recorded requests</div>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2 class="card-title">Request History</h2>
+        <p class="card-subtitle">${state.range === "today" || state.range === "24h" ? "Hourly buckets" : "Daily buckets"} (manual refresh only).</p>
+        ${renderChart(state.history, ui)}
+      </div>
+
+      <div class="grid-2">
+        <div class="card">
+          <h2 class="card-title">By Model</h2>
+          ${
+            Array.isArray(s?.byModel) && s.byModel.length
+              ? `
+                <div class="table-wrap">
+                  <table>
+                    <thead>
+                      <tr>
+                        <th>Model</th>
+                        <th class="td-num">Requests</th>
+                        <th class="td-num">Errors</th>
+                        <th class="td-num">Tokens</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      ${s.byModel
+                        .map(
+                          (m) => `
+                        <tr>
+                          <td><code class="mono">${ui.esc(m.model)}</code></td>
+                          <td class="td-num">${ui.formatNumber(m.requests)}</td>
+                          <td class="td-num">${ui.formatNumber(m.errors)}</td>
+                          <td class="td-num">${ui.formatNumber(m.totalTokens)}</td>
+                        </tr>
+                      `
+                        )
+                        .join("")}
+                    </tbody>
+                  </table>
+                </div>
+              `
+              : `<div class="empty-state">No model data yet.</div>`
+          }
+        </div>
+
+        <div class="card">
+          <h2 class="card-title">By Endpoint</h2>
+          ${
+            Array.isArray(s?.byEndpoint) && s.byEndpoint.length
+              ? `
+                <div class="table-wrap">
+                  <table>
+                    <thead>
+                      <tr>
+                        <th>Endpoint</th>
+                        <th class="td-num">Requests</th>
+                        <th class="td-num">Errors</th>
+                        <th class="td-num">Tokens</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      ${s.byEndpoint
+                        .map(
+                          (ep) => `
+                        <tr>
+                          <td><code class="mono">${ui.esc(ep.endpoint)}</code></td>
+                          <td class="td-num">${ui.formatNumber(ep.requests)}</td>
+                          <td class="td-num">${ui.formatNumber(ep.errors)}</td>
+                          <td class="td-num">${ui.formatNumber(ep.totalTokens)}</td>
+                        </tr>
+                      `
+                        )
+                        .join("")}
+                    </tbody>
+                  </table>
+                </div>
+              `
+              : `<div class="empty-state">No endpoint data yet.</div>`
+          }
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="row-between" style="margin-bottom:12px">
+          <div>
+            <h2 class="card-title" style="margin:0">Recent Request Logs</h2>
+            <p class="card-subtitle" style="margin:2px 0 0">Showing ${pageStart}–${pageEnd} of ${ui.formatNumber(state.logsTotal)}</p>
+          </div>
+          <div class="row">
+            <input
+              type="text"
+              class="input input-sm"
+              list="usage-model-suggestions"
+              data-action="filter-model"
+              placeholder="Filter model…"
+              value="${ui.esc(state.modelFilter)}"
+            />
+            <datalist id="usage-model-suggestions">
+              ${modelOptions.map((m) => `<option value="${ui.esc(m)}"></option>`).join("")}
+            </datalist>
+            <select class="select select-sm" data-action="filter-status" aria-label="Filter by status">
+              <option value="" ${state.statusFilter === "" ? "selected" : ""}>All statuses</option>
+              <option value="ok" ${state.statusFilter === "ok" ? "selected" : ""}>OK only</option>
+              <option value="error" ${state.statusFilter === "error" ? "selected" : ""}>Errors only</option>
+            </select>
+            <button type="button" class="btn btn-sm" data-action="apply-filters">Apply</button>
+          </div>
+        </div>
+
+        ${
+          state.logs.length
+            ? `
+              <div class="table-wrap">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Time</th>
+                      <th>Endpoint</th>
+                      <th>Model</th>
+                      <th>Key</th>
+                      <th>Status</th>
+                      <th class="td-num">Latency</th>
+                      <th class="td-num">Tokens</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    ${state.logs
+                      .map(
+                        (log) => `
+                      <tr>
+                        <td class="muted" style="white-space:nowrap">${ui.esc(ui.formatDate(log.timestamp))}</td>
+                        <td><code class="mono">${ui.esc(log.endpoint || "—")}</code></td>
+                        <td><code class="mono">${ui.esc(log.model || "—")}</code></td>
+                        <td>
+                          ${log.apiKeyName ? ui.esc(log.apiKeyName) : `<code class="mono muted">${ui.esc(log.apiKeyMasked || "—")}</code>`}
+                        </td>
+                        <td>
+                          <span class="badge ${log.status === "ok" ? "badge-ok" : "badge-err"}">
+                            ${ui.esc(log.status)}${log.statusCode ? ` ${ui.esc(log.statusCode)}` : ""}
+                          </span>
+                        </td>
+                        <td class="td-num muted">${ui.esc(ui.formatLatency(log.latencyMs))}</td>
+                        <td class="td-num">${ui.formatNumber(log.totalTokens || 0)}</td>
+                      </tr>
+                    `
+                      )
+                      .join("")}
+                  </tbody>
+                </table>
+              </div>
+              <div class="pagination">
+                <span class="muted small">${pageStart}–${pageEnd} of ${ui.formatNumber(state.logsTotal)}</span>
+                <div class="row">
+                  <button type="button" class="btn btn-sm" data-action="prev-page" ${hasPrev ? "" : "disabled"}>Previous</button>
+                  <button type="button" class="btn btn-sm" data-action="next-page" ${hasNext ? "" : "disabled"}>Next</button>
+                </div>
+              </div>
+            `
+            : `<div class="empty-state">No request logs match the current filters.</div>`
+        }
+      </div>
+    `;
+  }
+
+  container.innerHTML = `
+    <div class="section-header">
+      <div>
+        <h1>Usage</h1>
+        <p>Request metrics, token counts, and logs. Click Refresh to update.</p>
+      </div>
+      <div class="row">
+        <select class="select select-sm" data-action="range" aria-label="Time range">
+          ${RANGES.map((r) => `<option value="${r.value}" ${state.range === r.value ? "selected" : ""}>${r.label}</option>`).join("")}
+        </select>
+        <button type="button" class="btn btn-primary btn-sm" data-action="refresh" ${state.loading ? "disabled" : ""}>
+          ${state.loading ? `<span class="spinner spinner-sm"></span> Refreshing` : "Refresh"}
+        </button>
+      </div>
+    </div>
+    ${mainContent}
+  `;
+
+  bind(container, ctx);
+}
+
+async function fetchLogs(api) {
+  const params = new URLSearchParams({
+    limit: String(PAGE_SIZE),
+    offset: String(state.offset),
+  });
+  if (state.modelFilter.trim()) params.set("model", state.modelFilter.trim());
+  if (state.statusFilter) params.set("status", state.statusFilter);
+  const res = await api.get(`/api/usage/logs?${params.toString()}`);
+  state.logs = Array.isArray(res?.logs) ? res.logs : [];
+  state.logsTotal = Number(res?.total) || 0;
+}
+
+function bind(container, ctx) {
+  const { api, ui } = ctx;
+
+  container.querySelector('[data-action="refresh"]')?.addEventListener("click", () => {
+    load(container, ctx);
+  });
+
+  container.querySelector('[data-action="range"]')?.addEventListener("change", (e) => {
+    state.range = e.target.value;
+    state.offset = 0;
+    load(container, ctx);
+  });
+
+  const applyFilters = async () => {
+    const modelInput = container.querySelector('[data-action="filter-model"]');
+    const statusSel = container.querySelector('[data-action="filter-status"]');
+    state.modelFilter = modelInput ? modelInput.value : "";
+    state.statusFilter = statusSel ? statusSel.value : "";
+    state.offset = 0;
+    try {
+      await fetchLogs(api);
+      render(container, ctx);
+    } catch (err) {
+      if (err?.status !== 401) ui.toast(err?.message || "Failed to filter logs", "err");
+    }
+  };
+
+  container.querySelector('[data-action="apply-filters"]')?.addEventListener("click", applyFilters);
+  container.querySelector('[data-action="filter-status"]')?.addEventListener("change", applyFilters);
+  container.querySelector('[data-action="filter-model"]')?.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      applyFilters();
+    }
+  });
+
+  container.querySelector('[data-action="prev-page"]')?.addEventListener("click", async () => {
+    state.offset = Math.max(0, state.offset - PAGE_SIZE);
+    try {
+      await fetchLogs(api);
+      render(container, ctx);
+    } catch (err) {
+      if (err?.status !== 401) ui.toast(err?.message || "Failed to load page", "err");
+    }
+  });
+
+  container.querySelector('[data-action="next-page"]')?.addEventListener("click", async () => {
+    state.offset += PAGE_SIZE;
+    try {
+      await fetchLogs(api);
+      render(container, ctx);
+    } catch (err) {
+      if (err?.status !== 401) ui.toast(err?.message || "Failed to load page", "err");
+    }
+  });
+}
+
+export async function load(container, ctx) {
+  state.loading = true;
+  state.error = null;
+  render(container, ctx);
+  try {
+    const rangeParam = encodeURIComponent(state.range);
+    const [stats, historyRes] = await Promise.all([
+      ctx.api.get(`/api/usage/stats?range=${rangeParam}`),
+      ctx.api.get(`/api/usage/history?range=${rangeParam}`),
+      fetchLogs(ctx.api),
+    ]);
+    state.stats = stats;
+    state.history = Array.isArray(historyRes?.buckets) ? historyRes.buckets : [];
+  } catch (err) {
+    state.error = err?.message || "Failed to load usage data";
+    if (err?.status === 401) throw err;
+  } finally {
+    state.loading = false;
+  }
+  render(container, ctx);
+}
