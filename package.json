@@ -1,7 +1,7 @@
 {
-  "name": "ocrouter-slim",
+  "name": "ocrouter",
   "version": "0.1.0",
-  "description": "Slim standalone OpenCode AI routing gateway + admin dashboard",
+  "description": "Standalone OpenCode AI routing gateway + admin dashboard",
   "private": true,
   "type": "module",
   "engines": {

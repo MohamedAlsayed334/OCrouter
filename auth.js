@@ -1,10 +1,11 @@
-// Password session auth for the slim server (Session 1).
+// Password session auth for OCRouter.
 // Only node:crypto: scryptSync + timingSafeEqual for password verification,
 // createHmac (HMAC-SHA256) for signing the session cookie, randomUUID for ids.
 import { createHmac, randomBytes, randomUUID, scryptSync, timingSafeEqual } from "node:crypto";
 import { getSettings } from "./src/lib/db/repos/settingsRepo.js";
 
 export const SESSION_COOKIE = "ocrouter_session";
+export const DEFAULT_ADMIN_PASSWORD = "ocouter";
 const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
 const KEY_LEN = 64;
 
@@ -54,6 +55,8 @@ export function createAuth() {
   const envPassword = process.env.ADMIN_PASSWORD || process.env.INITIAL_PASSWORD || "";
   // Hash the env password once at boot so verification always goes through scrypt.
   const envHash = envPassword ? hashPassword(envPassword) : null;
+  // Fallback hash used only when no env password AND no stored DB password hash exist.
+  const defaultHash = hashPassword(DEFAULT_ADMIN_PASSWORD);
 
   let secret = process.env.SESSION_SECRET || "";
   if (!secret) {
@@ -95,10 +98,7 @@ export function createAuth() {
     return a.length === b.length && timingSafeEqual(a, b);
   }
 
-  // Source of truth: ADMIN_PASSWORD (or legacy INITIAL_PASSWORD) from env wins;
-  // otherwise a stored scrypt hash in settings (settings.adminPasswordHash).
-  async function passwordConfigured() {
-    if (envHash) return true;
+  async function hasStoredPasswordHash() {
     try {
       const settings = await getSettings();
       return typeof settings?.adminPasswordHash === "string" && settings.adminPasswordHash.startsWith("scrypt:");
@@ -107,14 +107,26 @@ export function createAuth() {
     }
   }
 
+  async function usingDefaultPassword() {
+    if (envHash) return false;
+    return !(await hasStoredPasswordHash());
+  }
+
+  // Always configured: ADMIN_PASSWORD (or INITIAL_PASSWORD) wins, then stored
+  // settings.adminPasswordHash, and finally the built-in default ("ocouter").
+  async function passwordConfigured() {
+    return true;
+  }
+
   async function verifyLogin(password) {
     if (envHash) return verifyPassword(password, envHash);
     try {
       const settings = await getSettings();
-      return verifyPassword(password, settings?.adminPasswordHash);
-    } catch {
-      return false;
-    }
+      if (typeof settings?.adminPasswordHash === "string" && settings.adminPasswordHash.startsWith("scrypt:")) {
+        return verifyPassword(password, settings.adminPasswordHash);
+      }
+    } catch {}
+    return verifyPassword(password, defaultHash);
   }
 
   // Guard for admin routes. Returns true when authenticated; otherwise writes 401 JSON.
@@ -128,6 +140,7 @@ export function createAuth() {
     requireAdmin,
     isAuthenticated,
     passwordConfigured,
+    usingDefaultPassword,
     verifyLogin,
     issueSession,
     clearSession,

@@ -1,4 +1,4 @@
-// Thin fetch wrapper for OCRouter-slim admin APIs.
+// Thin fetch wrapper for OCRouter admin APIs.
 // Always sends same-origin cookies, parses JSON errors, and redirects to login on 401.
 
 let unauthorizedHandler = null;
