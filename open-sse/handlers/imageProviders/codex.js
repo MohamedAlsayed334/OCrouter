@@ -5,7 +5,7 @@ import { PROVIDERS } from "../../config/providers.js";
 import { PROVIDER_MEDIA } from "../../providers/index.js";
 import { CODEX_CLI_VERSION } from "../../config/appConstants.js";
 
-const CODEX_RESPONSES_URL = PROVIDERS["codex"].baseUrl;
+const CODEX_RESPONSES_URL = PROVIDERS["codex"]?.baseUrl || "";
 // Codex OAuth image generation uses the native Images endpoint. The Responses
 // image_generation path has returned unsupported `complexity=medium` errors for
 // GPT Image models, for edits too. Reference-image requests go to the native
