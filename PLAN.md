@@ -13,7 +13,7 @@ in the issue files map to this repo's root.
 | 2 | OpenCode routing (`/v1`) + API-key gate | **Done** |
 | 3 | Admin REST APIs | **Done** |
 | 4 | Static frontend (multi-file) | **Done** |
-| 5 | Cleanup, packaging, verification | Not started |
+| 5 | Cleanup, packaging, verification | **Done** |
 
 ## Folder layout
 
@@ -42,7 +42,7 @@ src/lib/db/                SQLite layer copied from OCrouter/src/lib/db/
   index.js               barrel exports for the copied repos + initDb/exportDb/importDb
   paths.js schema.js version.js backup.js migrate.js
   adapters/                betterSqlite / bunSqlite / nodeSqlite / sqljs
-  helpers/                 jsonCol, kvStore, metaStore, nullBytes
+  helpers/                 jsonCol, metaStore, nullBytes
   migrations/              001-initial
   repos/                   apiKeys, connections, disabledModels, proxyPools,
                            settings, usage, requestDetails
@@ -150,7 +150,7 @@ handlers):
 - `open-sse/providers/`: `capabilities.js`, `index.js`, `pricing.js`, `schema.js`, `shared.js`, `thinkingLevels.js`, `visionPatterns.js`
 - `open-sse/providers/models/`: `helpers.js`, `namePatterns.js`, `schema.js`
 - `open-sse/providers/registry/`: `index.js`, `opencode.js`
-- `open-sse/services/`: `claudeThinkingStore.js`, `lazyRuntime.js`, `oauthCredentialManager.js`, `opencodeTlsClient.js`, `provider.js`, `thoughtSignatureStore.js`, `tokenRefresh.js`
+- `open-sse/services/`: `claudeThinkingStore.js`, `lazyRuntime.js`, `oauthCredentialManager.js`, `opencodeTlsClient.js`, `provider.js`, `tokenRefresh.js`
 - `open-sse/transformer/`: `streamToJsonConverter.js`
 - `open-sse/translator/`: `formats.js`, `index.js`
 - `open-sse/translator/concerns/`: `chunk.js`, `claudeMessage.js`, `finishReason.js`, `image.js`, `json.js`, `message.js`, `reasoning.js`, `thinking.js`, `thinkingUnified.js`, `toolCall.js`, `usage.js`

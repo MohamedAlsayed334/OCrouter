@@ -1,7 +1,7 @@
 {
   "name": "ocrouter-slim",
   "version": "0.1.0",
-  "description": "Slim standalone OCRouter server (Session 1: core extraction, SQLite, password auth, static serving)",
+  "description": "Slim standalone OpenCode AI routing gateway + admin dashboard",
   "private": true,
   "type": "module",
   "engines": {
@@ -12,7 +12,8 @@
     "dev": "node server.js",
     "test": "node scripts/smoke-test.mjs",
     "test:v1": "node scripts/smoke-v1.mjs",
-    "test:admin": "node scripts/smoke-admin.mjs"
+    "test:admin": "node scripts/smoke-admin.mjs",
+    "smoke": "node scripts/smoke-test.mjs && node scripts/smoke-v1.mjs && node scripts/smoke-admin.mjs"
   },
   "dependencies": {
     "sql.js": "^1.14.1",
