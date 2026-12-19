@@ -1,6 +1,5 @@
 // Usage tab: summary cards, CSS-only history chart, model/endpoint breakdown,
-// paginated & filterable logs, and explicit Refresh button.
-// Zero background polling timers, zero EventSource/SSE, zero WebSocket.
+// paginated & filterable logs, manual Refresh button, and optional Auto-refresh toggle.
 
 const RANGES = [
   { value: "today", label: "Today" },
@@ -11,7 +10,33 @@ const RANGES = [
   { value: "all", label: "All time" },
 ];
 
+const INTERVALS = [
+  { value: 5000, label: "5s" },
+  { value: 10000, label: "10s" },
+  { value: 30000, label: "30s" },
+  { value: 60000, label: "60s" },
+];
+
 const PAGE_SIZE = 25;
+const STORAGE_AUTO_KEY = "ocrouter_usage_autorefresh";
+const STORAGE_INTERVAL_KEY = "ocrouter_usage_interval";
+
+function readSavedAutoRefresh() {
+  try {
+    return localStorage.getItem(STORAGE_AUTO_KEY) === "true";
+  } catch {
+    return false;
+  }
+}
+
+function readSavedInterval() {
+  try {
+    const val = Number(localStorage.getItem(STORAGE_INTERVAL_KEY));
+    return INTERVALS.some((i) => i.value === val) ? val : 10000;
+  } catch {
+    return 10000;
+  }
+}
 
 let state = {
   range: "7d",
@@ -23,8 +48,53 @@ let state = {
   modelFilter: "",
   statusFilter: "",
   loading: false,
+  refreshing: false,
+  lastUpdated: null,
   error: null,
+  autoRefresh: readSavedAutoRefresh(),
+  refreshIntervalMs: readSavedInterval(),
 };
+
+let autoTimer = null;
+let activeContainer = null;
+let activeCtx = null;
+let visibilityBound = false;
+
+function stopAutoTimer() {
+  if (autoTimer) {
+    clearInterval(autoTimer);
+    autoTimer = null;
+  }
+}
+
+function startAutoTimer() {
+  stopAutoTimer();
+  if (!state.autoRefresh || !activeContainer || !activeCtx) return;
+  autoTimer = setInterval(() => {
+    if (!activeContainer || activeContainer.hidden || document.hidden) return;
+    if (state.loading || state.refreshing) return;
+    load(activeContainer, activeCtx, { silent: true });
+  }, state.refreshIntervalMs);
+}
+
+function bindVisibilityOnce() {
+  if (visibilityBound) return;
+  visibilityBound = true;
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden && state.autoRefresh && activeContainer && !activeContainer.hidden && !state.loading && !state.refreshing) {
+      load(activeContainer, activeCtx, { silent: true });
+    }
+  });
+}
+
+function formatTime(date) {
+  if (!date) return "";
+  return date.toLocaleTimeString(undefined, {
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+  });
+}
 
 function renderChart(buckets, ui) {
   if (!buckets.length) {
@@ -75,6 +145,7 @@ function render(container, ctx) {
   const pageEnd = Math.min(state.offset + state.logs.length, state.logsTotal);
   const hasPrev = state.offset > 0;
   const hasNext = state.offset + PAGE_SIZE < state.logsTotal;
+  const isBusy = state.loading || state.refreshing;
 
   const modelOptions = Array.isArray(s?.byModel)
     ? s.byModel.map((m) => m.model).filter(Boolean)
@@ -111,8 +182,17 @@ function render(container, ctx) {
       </div>
 
       <div class="card">
-        <h2 class="card-title">Request History</h2>
-        <p class="card-subtitle">${state.range === "today" || state.range === "24h" ? "Hourly buckets" : "Daily buckets"} (manual refresh only).</p>
+        <div class="card-header-row" style="margin-bottom:8px">
+          <div>
+            <h2 class="card-title">Request History</h2>
+            <p class="card-subtitle">${state.range === "today" || state.range === "24h" ? "Hourly buckets" : "Daily buckets"}${state.lastUpdated ? ` · Updated ${ui.esc(formatTime(state.lastUpdated))}` : ""}</p>
+          </div>
+          ${
+            state.autoRefresh
+              ? `<span class="badge badge-ok live-badge"><span class="live-dot" aria-hidden="true"></span>Live · ${ui.esc(state.refreshIntervalMs / 1000)}s</span>`
+              : ""
+          }
+        </div>
         ${renderChart(state.history, ui)}
       </div>
 
@@ -276,14 +356,38 @@ function render(container, ctx) {
     <div class="section-header">
       <div>
         <h1>Usage</h1>
-        <p>Request metrics, token counts, and logs. Click Refresh to update.</p>
+        <p>Request metrics, token counts, and logs.</p>
       </div>
-      <div class="row">
+      <div class="row usage-controls">
         <select class="select select-sm" data-action="range" aria-label="Time range">
           ${RANGES.map((r) => `<option value="${r.value}" ${state.range === r.value ? "selected" : ""}>${r.label}</option>`).join("")}
         </select>
-        <button type="button" class="btn btn-primary btn-sm" data-action="refresh" ${state.loading ? "disabled" : ""}>
-          ${state.loading ? `<span class="spinner spinner-sm"></span> Refreshing` : "Refresh"}
+        <div class="auto-refresh-control">
+          <label class="field-inline" title="Automatically refresh usage data while this tab is open">
+            <span class="switch">
+              <input type="checkbox" data-action="toggle-auto-refresh" ${state.autoRefresh ? "checked" : ""} />
+              <span class="switch-track"></span>
+            </span>
+            <span>Auto-refresh</span>
+          </label>
+          <select
+            class="select select-sm interval-select"
+            data-action="refresh-interval"
+            aria-label="Auto-refresh interval"
+            ${state.autoRefresh ? "" : "disabled"}
+          >
+            ${INTERVALS.map((i) => `<option value="${i.value}" ${state.refreshIntervalMs === i.value ? "selected" : ""}>${i.label}</option>`).join("")}
+          </select>
+        </div>
+        <button
+          type="button"
+          class="icon-btn"
+          data-action="refresh"
+          title="Refresh usage now"
+          aria-label="Refresh usage now"
+          ${isBusy ? "disabled" : ""}
+        >
+          ${isBusy ? `<span class="spinner spinner-sm"></span>` : ui.icons.refresh}
         </button>
       </div>
     </div>
@@ -309,13 +413,35 @@ function bind(container, ctx) {
   const { api, ui } = ctx;
 
   container.querySelector('[data-action="refresh"]')?.addEventListener("click", () => {
-    load(container, ctx);
+    load(container, ctx, { silent: Boolean(state.stats) });
   });
 
   container.querySelector('[data-action="range"]')?.addEventListener("change", (e) => {
     state.range = e.target.value;
     state.offset = 0;
     load(container, ctx);
+  });
+
+  container.querySelector('[data-action="toggle-auto-refresh"]')?.addEventListener("change", (e) => {
+    state.autoRefresh = Boolean(e.target.checked);
+    try { localStorage.setItem(STORAGE_AUTO_KEY, String(state.autoRefresh)); } catch {}
+    if (state.autoRefresh) {
+      startAutoTimer();
+      ui.toast(`Auto-refresh enabled (every ${state.refreshIntervalMs / 1000}s)`, "ok");
+    } else {
+      stopAutoTimer();
+      ui.toast("Auto-refresh disabled", "info");
+    }
+    render(container, ctx);
+  });
+
+  container.querySelector('[data-action="refresh-interval"]')?.addEventListener("change", (e) => {
+    const val = Number(e.target.value);
+    if (!INTERVALS.some((i) => i.value === val)) return;
+    state.refreshIntervalMs = val;
+    try { localStorage.setItem(STORAGE_INTERVAL_KEY, String(val)); } catch {}
+    if (state.autoRefresh) startAutoTimer();
+    render(container, ctx);
   });
 
   const applyFilters = async () => {
@@ -362,10 +488,19 @@ function bind(container, ctx) {
   });
 }
 
-export async function load(container, ctx) {
-  state.loading = true;
-  state.error = null;
+export async function load(container, ctx, { silent = false } = {}) {
+  activeContainer = container;
+  activeCtx = ctx;
+  bindVisibilityOnce();
+
+  if (silent) {
+    state.refreshing = true;
+  } else {
+    state.loading = true;
+    state.error = null;
+  }
   render(container, ctx);
+
   try {
     const rangeParam = encodeURIComponent(state.range);
     const [stats, historyRes] = await Promise.all([
@@ -375,11 +510,18 @@ export async function load(container, ctx) {
     ]);
     state.stats = stats;
     state.history = Array.isArray(historyRes?.buckets) ? historyRes.buckets : [];
+    state.lastUpdated = new Date();
+    state.error = null;
   } catch (err) {
-    state.error = err?.message || "Failed to load usage data";
-    if (err?.status === 401) throw err;
+    if (!silent) state.error = err?.message || "Failed to load usage data";
+    if (err?.status === 401) {
+      stopAutoTimer();
+      throw err;
+    }
   } finally {
     state.loading = false;
+    state.refreshing = false;
   }
   render(container, ctx);
+  if (state.autoRefresh) startAutoTimer();
 }
