@@ -1,35 +1,79 @@
-// Endpoint & Keys tab: base URL copy rows + API key lifecycle management.
+// Endpoint & Keys tab: clean public base URL (with collapsible extra paths)
+// and API key lifecycle management with reveal/copy support.
 
 let state = {
   endpoint: null,
   keys: [],
+  revealedKeys: new Map(), // id -> plaintext key
+  revealingIds: new Set(),
   loading: false,
   error: null,
 };
 
-function deriveEndpointUrls(endpoint) {
-  const fallback = `${location.origin}/v1`;
-  const base = (endpoint?.baseUrl || fallback).replace(/\/+$/, "");
-  return [
-    { label: "Base URL", url: base },
-    { label: "Chat Completions", url: `${base}/chat/completions` },
-    { label: "Responses API", url: `${base}/responses` },
-    { label: "Anthropic Messages", url: `${base}/messages` },
-  ];
+function resolvePublicBaseUrl(endpoint) {
+  const originBase = `${location.origin}/v1`;
+  const serverBase = (endpoint?.baseUrl || "").trim().replace(/\/+$/, "");
+  if (!serverBase) return originBase;
+  // Prefer the browser's actual public origin if the server returned a loopback URL
+  // while the user is viewing the dashboard on a non-loopback host.
+  const isLocalServer = /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\]|0\.0\.0\.0)(:\d+)?(\/|$)/i.test(serverBase);
+  const isLocalBrowser = /^(localhost|127\.0\.0\.1|\[::1\])$/i.test(location.hostname);
+  if (isLocalServer && !isLocalBrowser) return originBase;
+  return serverBase;
+}
+
+function renderKeyValueCell(k, ui) {
+  const revealed = state.revealedKeys.get(k.id);
+  const isBusy = state.revealingIds.has(k.id);
+  const display = revealed ? revealed : (k.keyMasked || "—");
+  const eyeIcon = revealed ? ui.icons.eyeOff : ui.icons.eye;
+  const eyeLabel = revealed ? "Hide key" : "Reveal key";
+
+  return `
+    <div class="key-cell">
+      <code class="mono key-value ${revealed ? "is-revealed" : ""}">${ui.esc(display)}</code>
+      <div class="key-actions">
+        <button
+          type="button"
+          class="icon-btn icon-btn-sm"
+          data-action="toggle-reveal-key"
+          data-id="${ui.esc(k.id)}"
+          title="${eyeLabel}"
+          aria-label="${eyeLabel}"
+          ${isBusy ? "disabled" : ""}
+        >${isBusy ? `<span class="spinner spinner-sm"></span>` : eyeIcon}</button>
+        <button
+          type="button"
+          class="icon-btn icon-btn-sm"
+          data-action="copy-key"
+          data-id="${ui.esc(k.id)}"
+          data-name="${ui.esc(k.name)}"
+          title="Copy API key"
+          aria-label="Copy API key"
+          ${isBusy ? "disabled" : ""}
+        >${ui.icons.copy}</button>
+      </div>
+    </div>
+  `;
 }
 
 function render(container, ctx) {
   const { ui } = ctx;
   const ep = state.endpoint;
-  const urls = deriveEndpointUrls(ep);
+  const baseUrl = resolvePublicBaseUrl(ep);
+  const extraEndpoints = [
+    { label: "Chat Completions", url: `${baseUrl}/chat/completions` },
+    { label: "Responses API", url: `${baseUrl}/responses` },
+    { label: "Anthropic Messages", url: `${baseUrl}/messages` },
+  ];
 
   let keysBody;
   if (state.loading && !state.keys.length && !state.endpoint) {
-    keysBody = `<div class="loading-state"><span class="spinner"></span><span>Loading endpoint and keys…</span></div>`;
+    keysBody = `<div class="loading-state"><span class="spinner"></span><span>Loading API keys…</span></div>`;
   } else if (state.error) {
     keysBody = `<div class="alert alert-error">${ui.esc(state.error)}</div>`;
   } else if (!state.keys.length) {
-    keysBody = `<div class="empty-state">No API keys yet. Create one to start sending requests to <code>/v1</code>.</div>`;
+    keysBody = `<div class="empty-state">No API keys yet. Click <strong>Create key</strong> above to get started.</div>`;
   } else {
     keysBody = `
       <div class="table-wrap">
@@ -51,7 +95,7 @@ function render(container, ctx) {
                 (k) => `
               <tr data-key-id="${ui.esc(k.id)}">
                 <td><strong>${ui.esc(k.name)}</strong></td>
-                <td><code class="mono">${ui.esc(k.keyMasked || "—")}</code></td>
+                <td>${renderKeyValueCell(k, ui)}</td>
                 <td>
                   <span class="badge ${k.isActive ? "badge-ok" : "badge-subtle"}">
                     ${k.isActive ? "Active" : "Disabled"}
@@ -84,11 +128,7 @@ function render(container, ctx) {
     <div class="section-header">
       <div>
         <h1>Endpoint &amp; Keys</h1>
-        <p>Use these OpenCode-compatible endpoints with an API key created below.</p>
-      </div>
-      <div class="row">
-        <button type="button" class="btn btn-sm" data-action="refresh">Refresh</button>
-        <button type="button" class="btn btn-primary btn-sm" data-action="create-key">+ Create key</button>
+        <p>Connect any OpenAI- or Anthropic-compatible client to your OCRouter endpoint.</p>
       </div>
     </div>
 
@@ -108,7 +148,7 @@ function render(container, ctx) {
         </div>
         <div class="stat-card">
           <div class="stat-label">Provider</div>
-          <div class="stat-value" style="font-size:19px">${ui.esc(ep.routing?.provider || "opencode")}</div>
+          <div class="stat-value stat-value-sm">${ui.esc(ep.routing?.provider || "opencode")}</div>
           <div class="stat-note">Alias: <code>${ui.esc(ep.routing?.alias || "oc")}</code></div>
         </div>
       </div>
@@ -117,32 +157,66 @@ function render(container, ctx) {
     }
 
     <div class="card">
-      <h2 class="card-title">API Endpoints</h2>
-      <p class="card-subtitle">Copy any URL directly into your OpenAI or Anthropic-compatible client.</p>
-      <div class="url-list">
-        ${urls
-          .map(
-            (item) => `
-          <div class="url-row">
-            <div class="url-row-main">
-              <span class="url-label">${ui.esc(item.label)}</span>
-              <code>${ui.esc(item.url)}</code>
-            </div>
-            <button type="button" class="btn btn-sm" data-action="copy-url" data-url="${ui.esc(item.url)}" data-label="${ui.esc(item.label)}">
-              Copy
-            </button>
-          </div>
-        `
-          )
-          .join("")}
+      <div class="card-header-row">
+        <div>
+          <h2 class="card-title">Base URL</h2>
+          <p class="card-subtitle">Use this URL as your API base in OpenCode, Cursor, or any compatible client.</p>
+        </div>
       </div>
+      <div class="url-row url-row-primary">
+        <div class="url-row-main">
+          <code class="mono">${ui.esc(baseUrl)}</code>
+        </div>
+        <button type="button" class="btn btn-sm" data-action="copy-url" data-url="${ui.esc(baseUrl)}" data-label="Base URL">
+          ${ui.icons.copy}
+          <span>Copy</span>
+        </button>
+      </div>
+      <details class="endpoints-details">
+        <summary>
+          <span>Show individual endpoint paths</span>
+          ${ui.icons.chevronDown}
+        </summary>
+        <div class="url-list" style="margin-top:10px">
+          ${extraEndpoints
+            .map(
+              (item) => `
+            <div class="url-row">
+              <div class="url-row-main">
+                <span class="url-label">${ui.esc(item.label)}</span>
+                <code class="mono">${ui.esc(item.url)}</code>
+              </div>
+              <button type="button" class="btn btn-sm" data-action="copy-url" data-url="${ui.esc(item.url)}" data-label="${ui.esc(item.label)}">
+                ${ui.icons.copy}
+                <span>Copy</span>
+              </button>
+            </div>
+          `
+            )
+            .join("")}
+        </div>
+      </details>
     </div>
 
     <div class="card">
-      <div class="row-between" style="margin-bottom:10px">
+      <div class="card-header-row">
         <div>
-          <h2 class="card-title" style="margin:0">API Keys</h2>
-          <p class="card-subtitle" style="margin:2px 0 0">Full plaintext keys are shown only once at creation time.</p>
+          <h2 class="card-title">API Keys</h2>
+          <p class="card-subtitle">Reveal or copy any existing key anytime using the icons in the table.</p>
+        </div>
+        <div class="row">
+          <button
+            type="button"
+            class="icon-btn"
+            data-action="refresh"
+            title="Refresh keys"
+            aria-label="Refresh keys"
+            ${state.loading ? "disabled" : ""}
+          >${state.loading ? `<span class="spinner spinner-sm"></span>` : ui.icons.refresh}</button>
+          <button type="button" class="btn btn-primary btn-sm" data-action="create-key">
+            ${ui.icons.plus}
+            <span>Create key</span>
+          </button>
         </div>
       </div>
       ${keysBody}
@@ -152,22 +226,34 @@ function render(container, ctx) {
   bind(container, ctx);
 }
 
+async function fetchFullKey(id, api) {
+  if (state.revealedKeys.has(id)) {
+    return state.revealedKeys.get(id);
+  }
+  const res = await api.get(`/api/keys/${encodeURIComponent(id)}/reveal`);
+  if (!res?.key) throw new Error("Unable to retrieve key value");
+  return res.key;
+}
+
 function showCreatedKeyModal(created, ui) {
   ui.openModal({
     title: "API Key Created",
     bodyHtml: `
-      <div class="alert alert-warn" style="margin-bottom:12px">
-        Copy this key now. For security, it will not be shown again.
+      <div class="alert alert-ok" style="margin-bottom:12px">
+        Your new key is ready. You can also reveal or copy it later from the API Keys table.
       </div>
       <div class="field" style="margin-bottom:12px">
         <span>Name</span>
-        <div>${ui.esc(created.name)}</div>
+        <div><strong>${ui.esc(created.name)}</strong></div>
       </div>
       <div class="field">
         <span>Secret Key</span>
         <div class="secret-box">
           <code id="created-key-value">${ui.esc(created.key)}</code>
-          <button type="button" class="btn btn-primary btn-sm" id="copy-created-key">Copy</button>
+          <button type="button" class="btn btn-primary btn-sm" id="copy-created-key">
+            ${ui.icons.copy}
+            <span>Copy</span>
+          </button>
         </div>
       </div>
       <div class="modal-footer">
@@ -194,7 +280,7 @@ function openCreateKeyModal(container, ctx) {
           <input name="name" type="text" placeholder="e.g. Local CLI, Cursor, My App" required maxlength="100" />
         </label>
         <label class="field">
-          <span>Expires at (optional)</span>
+          <span>Expires at <span class="muted small">(optional)</span></span>
           <input name="expiresAt" type="datetime-local" />
         </label>
         <div id="create-key-error" class="alert alert-error" hidden></div>
@@ -262,6 +348,46 @@ function bind(container, ctx) {
     });
   }
 
+  for (const btn of container.querySelectorAll('[data-action="toggle-reveal-key"]')) {
+    btn.addEventListener("click", async () => {
+      const id = btn.dataset.id;
+      if (state.revealedKeys.has(id)) {
+        state.revealedKeys.delete(id);
+        render(container, ctx);
+        return;
+      }
+      state.revealingIds.add(id);
+      render(container, ctx);
+      try {
+        const key = await fetchFullKey(id, api);
+        state.revealedKeys.set(id, key);
+      } catch (err) {
+        ui.toast(err?.message || "Failed to reveal key", "err");
+      } finally {
+        state.revealingIds.delete(id);
+        render(container, ctx);
+      }
+    });
+  }
+
+  for (const btn of container.querySelectorAll('[data-action="copy-key"]')) {
+    btn.addEventListener("click", async () => {
+      const id = btn.dataset.id;
+      const name = btn.dataset.name || "API key";
+      state.revealingIds.add(id);
+      render(container, ctx);
+      try {
+        const key = await fetchFullKey(id, api);
+        await ui.copyText(key, `Copied key "${name}"`);
+      } catch (err) {
+        ui.toast(err?.message || "Failed to copy key", "err");
+      } finally {
+        state.revealingIds.delete(id);
+        render(container, ctx);
+      }
+    });
+  }
+
   for (const toggle of container.querySelectorAll('[data-action="toggle-key"]')) {
     toggle.addEventListener("change", async () => {
       const id = toggle.dataset.id;
@@ -293,6 +419,7 @@ function bind(container, ctx) {
       if (!ok) return;
       try {
         await api.del(`/api/keys/${encodeURIComponent(id)}`);
+        state.revealedKeys.delete(id);
         ui.toast("API key revoked", "ok");
         await load(container, ctx);
       } catch (err) {
@@ -313,6 +440,11 @@ export async function load(container, ctx) {
     ]);
     state.endpoint = endpoint;
     state.keys = Array.isArray(keysRes?.keys) ? keysRes.keys : [];
+    // Prune any revealed keys that were deleted
+    const ids = new Set(state.keys.map((k) => k.id));
+    for (const id of state.revealedKeys.keys()) {
+      if (!ids.has(id)) state.revealedKeys.delete(id);
+    }
   } catch (err) {
     state.error = err?.message || "Failed to load endpoint data";
     if (err?.status === 401) throw err;

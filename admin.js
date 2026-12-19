@@ -1,4 +1,4 @@
-// OCRouter slim — Admin REST APIs (Session 3).
+// OCRouter — Admin REST APIs.
 // All handlers here are mounted behind auth.requireAdmin (session cookie) in server.js.
 // Consistent error shape: { error: "message" }.
 // Explicitly excluded: third-party serverless deploy routes and /api/usage/stream SSE.
@@ -80,7 +80,7 @@ function maskSecret(val) {
 }
 
 function getMachineId() {
-  const raw = process.env.MACHINE_ID || os.hostname() || "ocrouter-slim";
+  const raw = process.env.MACHINE_ID || os.hostname() || "ocrouter";
   return createHash("sha256").update(raw).digest("hex").slice(0, 16);
 }
 
@@ -292,17 +292,29 @@ export function createAdminHandlers({ host, port }) {
     ]);
     const activeApiKeyCount = keys.filter((k) => k.isActive).length;
 
-    const proto = req.socket?.encrypted ? "https" : "http";
+    const rawFwdProto = String(req.headers["x-forwarded-proto"] || "").split(",")[0].trim().toLowerCase();
+    const proto = rawFwdProto === "https" || rawFwdProto === "http"
+      ? rawFwdProto
+      : (req.socket?.encrypted ? "https" : "http");
+    const rawFwdHost = String(req.headers["x-forwarded-host"] || "").split(",")[0].trim();
+    const reqHost = rawFwdHost || (typeof req.headers.host === "string" ? req.headers.host.trim() : "");
+    const configuredPublic = String(process.env.PUBLIC_URL || "").trim().replace(/\/+$/, "");
+
     const urls = new Set();
-    if (host === "0.0.0.0" || host === "::" || !host) {
-      urls.add(`${proto}://localhost:${port}/v1`);
-      urls.add(`${proto}://127.0.0.1:${port}/v1`);
-    } else {
-      const formattedHost = host.includes(":") && !host.startsWith("[") ? `[${host}]` : host;
-      urls.add(`${proto}://${formattedHost}:${port}/v1`);
+    if (configuredPublic) {
+      const pubUrl = configuredPublic.endsWith("/v1") ? configuredPublic : `${configuredPublic}/v1`;
+      urls.add(pubUrl);
     }
-    if (typeof req.headers.host === "string" && req.headers.host.trim()) {
-      urls.add(`${proto}://${req.headers.host.trim()}/v1`);
+    if (reqHost) {
+      urls.add(`${proto}://${reqHost}/v1`);
+    }
+    if (urls.size === 0) {
+      if (host === "0.0.0.0" || host === "::" || !host) {
+        urls.add(`${proto}://localhost:${port}/v1`);
+      } else {
+        const formattedHost = host.includes(":") && !host.startsWith("[") ? `[${host}]` : host;
+        urls.add(`${proto}://${formattedHost}:${port}/v1`);
+      }
     }
     const baseUrls = [...urls];
 
@@ -392,6 +404,17 @@ export function createAdminHandlers({ host, port }) {
       lastUsedAt = row?.lastUsedAt || null;
     } catch {}
     sendJson(res, 200, serializeKey(updated, lastUsedAt, false));
+  }
+
+  async function handleRevealKey(_req, res, ctx) {
+    const { id } = ctx.params;
+    const existing = await getApiKeyById(id);
+    if (!existing) return sendError(res, 404, "API key not found");
+    sendJson(res, 200, {
+      id: existing.id,
+      name: existing.name,
+      key: existing.key,
+    });
   }
 
   async function handleDeleteKey(_req, res, ctx) {
@@ -1221,6 +1244,7 @@ export function createAdminHandlers({ host, port }) {
   return {
     handleGetEndpoint,
     handleListKeys,
+    handleRevealKey,
     handleCreateKey,
     handleUpdateKey,
     handleDeleteKey,

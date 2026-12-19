@@ -1,4 +1,4 @@
-// OCRouter-slim dashboard shell: auth check, login/logout, tab routing, and UI helpers.
+// OCRouter dashboard shell: auth check, login/logout, tab routing, and UI helpers.
 import { api, onUnauthorized } from "./api.js";
 import * as keysTab from "./tabs/keys.js";
 import * as opencodeTab from "./tabs/opencode.js";
@@ -14,6 +14,19 @@ const TAB_REGISTRY = {
 
 const loadedTabs = new Set();
 let activeTab = null;
+
+// ---------------------------------------------------------------------------
+// Shared SVG Icons
+// ---------------------------------------------------------------------------
+export const icons = {
+  copy: `<svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="14" height="14" x="8" y="8" rx="2" ry="2"></rect><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"></path></svg>`,
+  check: `<svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"></polyline></svg>`,
+  eye: `<svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"></path><circle cx="12" cy="12" r="3"></circle></svg>`,
+  eyeOff: `<svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9.88 9.88a3 3 0 1 0 4.24 4.24"></path><path d="M10.73 5.08A10.43 10.43 0 0 1 12 5c7 0 10 7 10 7a13.16 13.16 0 0 1-1.67 2.68"></path><path d="M6.61 6.61A13.526 13.526 0 0 0 2 12s3 7 10 7a9.74 9.74 0 0 0 5.39-1.61"></path><line x1="2" x2="22" y1="2" y2="22"></line></svg>`,
+  refresh: `<svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"></path><path d="M3 3v5h5"></path><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"></path><path d="M16 16h5v5"></path></svg>`,
+  plus: `<svg class="icon icon-sm" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line></svg>`,
+  chevronDown: `<svg class="icon icon-sm chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"></polyline></svg>`,
+};
 
 // ---------------------------------------------------------------------------
 // Shared UI helpers (passed to each tab module)
@@ -59,8 +72,9 @@ export function toast(message, kind = "info") {
   el.textContent = message;
   root.appendChild(el);
   setTimeout(() => {
-    el.remove();
-  }, 3200);
+    el.classList.add("toast-out");
+    setTimeout(() => el.remove(), 180);
+  }, 3000);
 }
 
 export async function copyText(text, label = "Copied to clipboard") {
@@ -87,39 +101,57 @@ export async function copyText(text, label = "Copied to clipboard") {
   }
 }
 
-export function openModal({ title, bodyHtml, onMount, closeLabel = "Close" }) {
+let activeModalCleanup = null;
+
+export function openModal({ title, bodyHtml, onMount, onClose, closeLabel = "Close" }) {
+  if (typeof activeModalCleanup === "function") {
+    activeModalCleanup();
+  }
   const root = document.getElementById("modal-root");
   root.innerHTML = `
     <div class="modal" role="dialog" aria-modal="true" aria-label="${esc(title)}">
       <div class="modal-header">
         <h3>${esc(title)}</h3>
-        <button type="button" class="btn btn-ghost btn-sm" data-modal-close aria-label="${esc(closeLabel)}">&times;</button>
+        <button type="button" class="icon-btn icon-btn-sm" data-modal-close aria-label="${esc(closeLabel)}">&times;</button>
       </div>
       <div class="modal-body">${bodyHtml}</div>
     </div>
   `;
   root.hidden = false;
 
-  const close = () => {
+  let closed = false;
+  const cleanup = () => {
+    if (closed) return;
+    closed = true;
     root.hidden = true;
     root.innerHTML = "";
+    root.removeEventListener("click", onBackdrop);
     document.removeEventListener("keydown", onKey);
+    if (activeModalCleanup === cleanup) activeModalCleanup = null;
+  };
+
+  const close = (byUser = true) => {
+    cleanup();
+    if (byUser && typeof onClose === "function") onClose();
   };
 
   const onKey = (e) => {
-    if (e.key === "Escape") close();
+    if (e.key === "Escape") close(true);
   };
 
-  root.querySelector("[data-modal-close]")?.addEventListener("click", close);
-  root.addEventListener("click", (e) => {
-    if (e.target === root) close();
-  }, { once: false });
+  const onBackdrop = (e) => {
+    if (e.target === root) close(true);
+  };
+
+  activeModalCleanup = cleanup;
+  root.querySelector("[data-modal-close]")?.addEventListener("click", () => close(true));
+  root.addEventListener("click", onBackdrop);
   document.addEventListener("keydown", onKey);
 
   if (typeof onMount === "function") {
-    onMount(root.querySelector(".modal"), close);
+    onMount(root.querySelector(".modal"), () => close(false));
   }
-  return close;
+  return () => close(false);
 }
 
 export function confirmModal({ title, message, confirmText = "Confirm", danger = false }) {
@@ -128,50 +160,62 @@ export function confirmModal({ title, message, confirmText = "Confirm", danger =
     const finish = (val, close) => {
       if (settled) return;
       settled = true;
-      close();
+      if (close) close();
       resolve(val);
     };
     openModal({
       title,
       bodyHtml: `
-        <p style="margin:0">${esc(message)}</p>
+        <p style="margin:0;color:var(--text-muted)">${esc(message)}</p>
         <div class="modal-footer">
           <button type="button" class="btn" data-confirm-cancel>Cancel</button>
           <button type="button" class="btn ${danger ? "btn-danger" : "btn-primary"}" data-confirm-ok>${esc(confirmText)}</button>
         </div>
       `,
+      onClose: () => finish(false),
       onMount: (modal, close) => {
         modal.querySelector("[data-confirm-cancel]")?.addEventListener("click", () => finish(false, close));
         modal.querySelector("[data-confirm-ok]")?.addEventListener("click", () => finish(true, close));
-        modal.querySelector("[data-modal-close]")?.addEventListener("click", () => finish(false, close));
       },
     });
   });
 }
 
-const ui = { esc, formatDate, formatNumber, formatLatency, toast, copyText, openModal, confirmModal };
+const ui = { esc, formatDate, formatNumber, formatLatency, toast, copyText, openModal, confirmModal, icons };
 
 // ---------------------------------------------------------------------------
-// Theme toggle
+// Theme toggle (icon button reflecting effective dark/light mode)
 // ---------------------------------------------------------------------------
+function getEffectiveTheme() {
+  const explicit = document.documentElement.dataset.theme;
+  if (explicit === "dark" || explicit === "light") return explicit;
+  return window.matchMedia?.("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+}
+
 function initTheme() {
   const saved = localStorage.getItem("ocrouter_theme");
   if (saved === "dark" || saved === "light") {
     document.documentElement.dataset.theme = saved;
   }
   const btn = document.getElementById("theme-toggle");
-  const updateLabel = () => {
-    const cur = document.documentElement.dataset.theme;
-    btn.textContent = cur === "dark" ? "Light" : cur === "light" ? "Dark" : "Theme";
+  const updateState = () => {
+    const eff = getEffectiveTheme();
+    const label = eff === "dark" ? "Switch to light mode" : "Switch to dark mode";
+    if (btn) {
+      btn.dataset.effectiveTheme = eff;
+      btn.title = label;
+      btn.setAttribute("aria-label", label);
+    }
   };
-  updateLabel();
+  updateState();
   btn?.addEventListener("click", () => {
-    const cur = document.documentElement.dataset.theme;
-    const prefersDark = window.matchMedia?.("(prefers-color-scheme: dark)").matches;
-    const next = cur ? (cur === "dark" ? "light" : "dark") : (prefersDark ? "light" : "dark");
+    const next = getEffectiveTheme() === "dark" ? "light" : "dark";
     document.documentElement.dataset.theme = next;
     localStorage.setItem("ocrouter_theme", next);
-    updateLabel();
+    updateState();
+  });
+  window.matchMedia?.("(prefers-color-scheme: dark)").addEventListener?.("change", () => {
+    if (!localStorage.getItem("ocrouter_theme")) updateState();
   });
 }
 

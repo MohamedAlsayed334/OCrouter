@@ -874,6 +874,7 @@ tbody tr:hover {
   padding: 10px 12px;
   box-shadow: var(--shadow);
   font-size: 13px;
+  transition: opacity 0.18s ease, transform 0.18s ease;
 }
 
 .toast.ok {
@@ -882,6 +883,11 @@ tbody tr:hover {
 
 .toast.err {
   border-left-color: var(--err);
+}
+
+.toast.toast-out {
+  opacity: 0;
+  transform: translateY(6px);
 }
 
 /* Responsive */
@@ -909,4 +915,202 @@ tbody tr:hover {
   .container {
     padding: 14px 12px 40px;
   }
+}
+
+/* ---------------------------------------------------------------------------
+ * Polished UI additions: icons, navbar theme/logout controls, key copy/reveal,
+ * collapsible endpoints, and improved card headers.
+ * ------------------------------------------------------------------------- */
+.brand-link {
+  color: var(--text);
+  text-decoration: none;
+}
+
+.icon {
+  width: 17px;
+  height: 17px;
+  flex-shrink: 0;
+  display: block;
+}
+
+.icon-sm {
+  width: 15px;
+  height: 15px;
+}
+
+.icon-btn {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--bg-elevated);
+  color: var(--text-muted);
+  cursor: pointer;
+  transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease;
+}
+
+.icon-btn:hover:not(:disabled) {
+  background: var(--bg-subtle);
+  border-color: var(--border-strong);
+  color: var(--text);
+}
+
+.icon-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.icon-btn-sm {
+  width: 28px;
+  height: 28px;
+  font-size: 16px;
+  line-height: 1;
+}
+
+/* Theme toggle sun/moon visibility */
+.theme-btn .icon-sun,
+.theme-btn .icon-moon {
+  display: none;
+}
+
+.theme-btn[data-effective-theme="dark"] .icon-sun {
+  display: block;
+  color: #fbbf24;
+}
+
+.theme-btn[data-effective-theme="light"] .icon-moon {
+  display: block;
+  color: var(--text-muted);
+}
+
+.theme-btn[data-effective-theme="light"]:hover .icon-moon {
+  color: var(--accent);
+}
+
+.topbar-divider {
+  width: 1px;
+  height: 20px;
+  background: var(--border);
+  margin: 0 2px;
+}
+
+.logout-btn {
+  color: var(--text-muted);
+  border-color: var(--border);
+  background: var(--bg-elevated);
+  height: 32px;
+  padding: 0 11px;
+}
+
+.logout-btn:hover:not(:disabled) {
+  color: var(--err);
+  border-color: rgba(239, 68, 68, 0.35);
+  background: var(--err-soft);
+}
+
+/* Card header layout */
+.card-header-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 14px;
+  flex-wrap: wrap;
+}
+
+.card-header-row .card-title {
+  margin: 0;
+}
+
+.card-header-row .card-subtitle {
+  margin: 2px 0 0;
+}
+
+.stat-value-sm {
+  font-size: 19px;
+}
+
+/* Prominent single Base URL + collapsible paths */
+.url-row-primary {
+  padding: 10px 12px;
+  border-color: var(--border-strong);
+}
+
+.url-row-primary code {
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.endpoints-details {
+  margin-top: 10px;
+}
+
+.endpoints-details summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-muted);
+  cursor: pointer;
+  list-style: none;
+  user-select: none;
+  padding: 3px 2px;
+  border-radius: 5px;
+  transition: color 0.12s ease;
+}
+
+.endpoints-details summary::-webkit-details-marker {
+  display: none;
+}
+
+.endpoints-details summary:hover {
+  color: var(--text);
+}
+
+.endpoints-details .chevron {
+  transition: transform 0.15s ease;
+}
+
+.endpoints-details[open] .chevron {
+  transform: rotate(180deg);
+}
+
+/* API Key reveal + copy cell */
+.key-cell {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+}
+
+.key-value {
+  padding: 2px 6px;
+  border-radius: 5px;
+  background: var(--bg-subtle);
+  border: 1px solid var(--border);
+  white-space: nowrap;
+  max-width: 240px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.key-value.is-revealed {
+  user-select: all;
+  max-width: 340px;
+  overflow-x: auto;
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.key-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
 }

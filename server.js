@@ -1,4 +1,4 @@
-// OCRouter slim — standalone HTTP server (Session 1 skeleton).
+// OCRouter — standalone HTTP server.
 // Built directly on node:http: no framework, no file watchers, no background
 // timers/tickers. Routes are registered in a table below; /v1 routing and the
 // admin REST APIs land in Sessions 2-3.
@@ -217,6 +217,7 @@ const admin = createAdminHandlers({ host: HOST, port: PORT });
 
 register("GET", "/api/endpoint", admin.handleGetEndpoint, { admin: true });
 register("GET", "/api/keys", admin.handleListKeys, { admin: true });
+register("GET", "/api/keys/:id/reveal", admin.handleRevealKey, { admin: true });
 register("POST", "/api/keys", admin.handleCreateKey, { admin: true });
 register("PATCH", "/api/keys/:id", admin.handleUpdateKey, { admin: true });
 register("DELETE", "/api/keys/:id", admin.handleDeleteKey, { admin: true });
@@ -284,9 +285,9 @@ export function createServer() {
 async function main() {
   await initDb();
   const db = await getAdapter();
-  if (!(await auth.passwordConfigured())) {
+  if (await auth.usingDefaultPassword()) {
     console.warn("[auth] WARNING: ADMIN_PASSWORD is not set and no adminPasswordHash is stored in settings. " +
-      "Login is disabled (POST /api/auth/login returns 503) until a password is configured.");
+      "Using default password \"ocouter\" — set ADMIN_PASSWORD in .env for production.");
   }
   const server = createServer();
 
@@ -308,7 +309,7 @@ async function main() {
   process.on("SIGTERM", () => shutdown("SIGTERM"));
 
   server.listen(PORT, HOST, () => {
-    console.log(`[server] OCRouter-slim listening on http://${HOST}:${PORT} (driver: ${db.driver}, maxBody: ${MAX_BODY_MB}MB)`);
+    console.log(`[server] OCRouter listening on http://${HOST}:${PORT} (driver: ${db.driver}, maxBody: ${MAX_BODY_MB}MB)`);
   });
 }
 
