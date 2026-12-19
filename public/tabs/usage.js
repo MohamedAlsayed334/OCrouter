@@ -51,6 +51,7 @@ let state = {
   refreshing: false,
   lastUpdated: null,
   error: null,
+  expandedLogId: null,
   autoRefresh: readSavedAutoRefresh(),
   refreshIntervalMs: readSavedInterval(),
 };
@@ -175,9 +176,9 @@ function render(container, ctx) {
           <div class="stat-note">${ui.formatNumber(s?.totalPromptTokens || 0)} in · ${ui.formatNumber(s?.totalCompletionTokens || 0)} out</div>
         </div>
         <div class="stat-card">
-          <div class="stat-label">Avg latency</div>
+          <div class="stat-label">Latency</div>
           <div class="stat-value">${ui.esc(ui.formatLatency(s?.avgLatencyMs))}</div>
-          <div class="stat-note">Across recorded requests</div>
+          <div class="stat-note">Avg · p95 ${ui.esc(ui.formatLatency(s?.p95LatencyMs))}</div>
         </div>
       </div>
 
@@ -209,7 +210,8 @@ function render(container, ctx) {
                         <th>Model</th>
                         <th class="td-num">Requests</th>
                         <th class="td-num">Errors</th>
-                        <th class="td-num">Tokens</th>
+                        <th class="td-num">Latency</th>
+                        <th class="td-num">Tokens (in/out)</th>
                       </tr>
                     </thead>
                     <tbody>
@@ -220,7 +222,8 @@ function render(container, ctx) {
                           <td><code class="mono">${ui.esc(m.model)}</code></td>
                           <td class="td-num">${ui.formatNumber(m.requests)}</td>
                           <td class="td-num">${ui.formatNumber(m.errors)}</td>
-                          <td class="td-num">${ui.formatNumber(m.totalTokens)}</td>
+                          <td class="td-num muted">${ui.esc(ui.formatLatency(m.avgLatencyMs))}</td>
+                          <td class="td-num" title="${ui.formatNumber(m.promptTokens || 0)} in · ${ui.formatNumber(m.completionTokens || 0)} out">${ui.formatNumber(m.totalTokens)} <span class="muted small">(${ui.formatNumber(m.promptTokens || 0)}/${ui.formatNumber(m.completionTokens || 0)})</span></td>
                         </tr>
                       `
                         )
@@ -315,9 +318,12 @@ function render(container, ctx) {
                   </thead>
                   <tbody>
                     ${state.logs
-                      .map(
-                        (log) => `
-                      <tr>
+                      .map((log) => {
+                        const isErr = log.status !== "ok";
+                        const hasDetail = isErr || Boolean(log.error);
+                        const isExpanded = state.expandedLogId === log.id;
+                        return `
+                      <tr class="${hasDetail ? "log-row-expandable" : ""}" ${hasDetail ? `data-action="toggle-log" data-log-id="${ui.esc(log.id)}" title="Click to inspect error details"` : ""}>
                         <td class="muted" style="white-space:nowrap">${ui.esc(ui.formatDate(log.timestamp))}</td>
                         <td><code class="mono">${ui.esc(log.endpoint || "—")}</code></td>
                         <td><code class="mono">${ui.esc(log.model || "—")}</code></td>
@@ -325,15 +331,20 @@ function render(container, ctx) {
                           ${log.apiKeyName ? ui.esc(log.apiKeyName) : `<code class="mono muted">${ui.esc(log.apiKeyMasked || "—")}</code>`}
                         </td>
                         <td>
-                          <span class="badge ${log.status === "ok" ? "badge-ok" : "badge-err"}">
+                          <span class="badge ${isErr ? "badge-err" : "badge-ok"}">
                             ${ui.esc(log.status)}${log.statusCode ? ` ${ui.esc(log.statusCode)}` : ""}
-                          </span>
+                          </span>${hasDetail ? ` <span class="muted small">${isExpanded ? "▴" : "▾"}</span>` : ""}
                         </td>
                         <td class="td-num muted">${ui.esc(ui.formatLatency(log.latencyMs))}</td>
-                        <td class="td-num">${ui.formatNumber(log.totalTokens || 0)}</td>
+                        <td class="td-num" title="${ui.formatNumber(log.promptTokens || 0)} in · ${ui.formatNumber(log.completionTokens || 0)} out">${ui.formatNumber(log.totalTokens || 0)}</td>
                       </tr>
-                    `
-                      )
+                      ${
+                        hasDetail && isExpanded
+                          ? `<tr class="log-detail-row"><td colspan="7"><div class="log-detail-box"><strong>Error detail:</strong> ${ui.esc(log.error || "No error message recorded for this request (older logs created before error capture won't include upstream messages).")}</div></td></tr>`
+                          : ""
+                      }
+                    `;
+                      })
                       .join("")}
                   </tbody>
                 </table>
@@ -359,6 +370,11 @@ function render(container, ctx) {
         <p>Request metrics, token counts, and logs.</p>
       </div>
       <div class="row usage-controls">
+        <div class="quick-chips" role="group" aria-label="Quick filters">
+          <button type="button" class="chip-btn ${state.range === "24h" ? "is-active" : ""}" data-action="quick-range" data-range="24h">24h</button>
+          <button type="button" class="chip-btn ${state.range === "7d" ? "is-active" : ""}" data-action="quick-range" data-range="7d">7d</button>
+          <button type="button" class="chip-btn chip-err ${state.statusFilter === "error" ? "is-active" : ""}" data-action="quick-errors">Errors only</button>
+        </div>
         <select class="select select-sm" data-action="range" aria-label="Time range">
           ${RANGES.map((r) => `<option value="${r.value}" ${state.range === r.value ? "selected" : ""}>${r.label}</option>`).join("")}
         </select>
@@ -475,6 +491,35 @@ function bind(container, ctx) {
     } catch (err) {
       if (err?.status !== 401) ui.toast(err?.message || "Failed to load page", "err");
     }
+  });
+
+  container.querySelectorAll('[data-action="quick-range"]').forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const next = btn.getAttribute("data-range");
+      if (!next || state.range === next) return;
+      state.range = next;
+      state.offset = 0;
+      load(container, ctx);
+    });
+  });
+
+  container.querySelector('[data-action="quick-errors"]')?.addEventListener("click", async () => {
+    state.statusFilter = state.statusFilter === "error" ? "" : "error";
+    state.offset = 0;
+    try {
+      await fetchLogs(api);
+      render(container, ctx);
+    } catch (err) {
+      if (err?.status !== 401) ui.toast(err?.message || "Failed to filter logs", "err");
+    }
+  });
+
+  container.querySelectorAll('[data-action="toggle-log"]').forEach((row) => {
+    row.addEventListener("click", () => {
+      const id = Number(row.getAttribute("data-log-id"));
+      state.expandedLogId = state.expandedLogId === id ? null : id;
+      render(container, ctx);
+    });
   });
 
   container.querySelector('[data-action="next-page"]')?.addEventListener("click", async () => {
