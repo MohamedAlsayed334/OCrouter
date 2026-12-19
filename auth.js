@@ -5,7 +5,7 @@ import { createHmac, randomBytes, randomUUID, scryptSync, timingSafeEqual } from
 import { getSettings } from "./src/lib/db/repos/settingsRepo.js";
 
 export const SESSION_COOKIE = "ocrouter_session";
-export const DEFAULT_ADMIN_PASSWORD = "ocouter";
+export const DEFAULT_ADMIN_PASSWORD = "ocrouter";
 const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
 const KEY_LEN = 64;
 
@@ -113,7 +113,7 @@ export function createAuth() {
   }
 
   // Always configured: ADMIN_PASSWORD (or INITIAL_PASSWORD) wins, then stored
-  // settings.adminPasswordHash, and finally the built-in default ("ocouter").
+  // settings.adminPasswordHash, and finally the built-in default ("ocrouter").
   async function passwordConfigured() {
     return true;
   }

@@ -38,7 +38,7 @@ Individual suites: `npm test` (auth/DB/static), `npm run test:v1` (`/v1` routing
 | `HOST` | `0.0.0.0` | HTTP listen address |
 | `PUBLIC_URL` | auto-detected from request | Optional public origin displayed in the dashboard (e.g. `https://ocrouter.example.com`) |
 | `DATA_DIR` | `~/.9router` (`%APPDATA%/9router` on Windows) | SQLite directory (`<DATA_DIR>/db/data.sqlite`) |
-| `ADMIN_PASSWORD` | `ocouter` | Admin login password (legacy alias: `INITIAL_PASSWORD`). Change this in production. |
+| `ADMIN_PASSWORD` | `ocrouter` | Admin login password (legacy alias: `INITIAL_PASSWORD`). Change this in production. |
 | `SESSION_SECRET` | ephemeral random per boot | HMAC-SHA256 key for `ocrouter_session` cookies |
 | `MAX_BODY_MB` | `128` | Max JSON request body size in MB |
 | `AUTH_COOKIE_SECURE` | `false` | Add `Secure` flag to session cookies (HTTPS only) |
@@ -46,7 +46,7 @@ Individual suites: `npm test` (auth/DB/static), `npm run test:v1` (`/v1` routing
 
 ## First login & API examples
 
-1. Open `http://localhost:20128/` and sign in with `ADMIN_PASSWORD` (default: `ocouter`).
+1. Open `http://localhost:20128/` and sign in with `ADMIN_PASSWORD` (default: `ocrouter`).
 2. Create an API key in the **Endpoint & Keys** tab. You can reveal or copy existing keys anytime from the table.
 3. Point any OpenAI- or Anthropic-compatible client at your OCRouter `/v1` URL.
 
@@ -58,7 +58,7 @@ curl http://localhost:20128/health
 
 # Admin login (saves session cookie)
 curl -c cookies.txt -H "Content-Type: application/json" \
-  -d '{"password":"ocouter"}' \
+  -d '{"password":"ocrouter"}' \
   http://localhost:20128/api/auth/login
 
 # Create an API key

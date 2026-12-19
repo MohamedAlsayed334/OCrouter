@@ -287,7 +287,7 @@ async function main() {
   const db = await getAdapter();
   if (await auth.usingDefaultPassword()) {
     console.warn("[auth] WARNING: ADMIN_PASSWORD is not set and no adminPasswordHash is stored in settings. " +
-      "Using default password \"ocouter\" — set ADMIN_PASSWORD in .env for production.");
+      "Using default password \"ocrouter\" — set ADMIN_PASSWORD in .env for production.");
   }
   const server = createServer();
 
