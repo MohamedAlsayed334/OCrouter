@@ -1,7 +1,7 @@
 // Web Fetch handler — dispatches to firecrawl, jina-reader, tavily, exa, ollama, tinyfish
 // Returns normalized shape across all providers
 import { HTTP_STATUS } from "../../config/runtimeConfig.js";
-import firecrawl from "../../providers/registry/firecrawl.js";
+const firecrawl = { fetchConfig: { baseUrl: "https://api.firecrawl.dev/v1/scrape" } };
 
 const DEFAULT_TIMEOUT_MS = 15000;
 const DEFAULT_FORMAT = "markdown";

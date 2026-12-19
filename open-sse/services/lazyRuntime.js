@@ -1,6 +1,6 @@
-// Lazy loader for heavy optional runtime deps (playwright-core, wreq-js).
+// Lazy loader for heavy optional runtime deps (wreq-js).
 //
-// They are devDependencies only, so end-user installs stay small. On first
+// It is a devDependency only, so end-user installs stay small. On first
 // use the package is downloaded into <DATA_DIR>/runtime (same pattern as
 // cli/hooks/sqliteRuntime.js) and imported from there. Resolution order:
 // app node_modules (dev / traced standalone) → runtime dir → npm install.
@@ -16,7 +16,6 @@ import { getWritableDataDir } from "../utils/writableDataDir.js";
 
 // Keep in sync with package.json devDependencies.
 const LAZY_DEP_VERSIONS = {
-  "playwright-core": "^1.62.1",
   "wreq-js": "^3.3.0",
 };
 

@@ -1,7 +1,7 @@
 import { Buffer } from "node:buffer";
 import { createErrorResult } from "../utils/error.js";
-import { transcribeGeminiLive } from "./geminiLiveStt.js";
-import { transcribeCodex } from "./codexStt.js";
+const transcribeGeminiLive = async () => { throw new Error("Gemini Live STT is not available in OpenCode-only build"); };
+const transcribeCodex = async () => { throw new Error("Codex STT is not available in OpenCode-only build"); };
 import { PROVIDER_MODELS, PROVIDER_ID_TO_ALIAS } from "../config/providerModels.js";
 import { HTTP_STATUS } from "../config/runtimeConfig.js";
 import { proxyAwareFetch } from "../utils/proxyFetch.js";
