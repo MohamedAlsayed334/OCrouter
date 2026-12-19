@@ -100,7 +100,7 @@ const mockBase = `http://127.0.0.1:${mockUpstream.address().port}`;
 // ---------------------------------------------------------------------------
 // Seed scratch DB (in this process, before spawning the server)
 // ---------------------------------------------------------------------------
-const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "ocrouter-slim-v1-test-"));
+const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "ocrouter-v1-test-"));
 process.env.DATA_DIR = dataDir;
 const { initDb } = await import("../src/lib/db/index.js");
 const { createApiKey, updateApiKey } = await import("../src/lib/db/repos/apiKeysRepo.js");
@@ -108,7 +108,7 @@ const { createProviderConnection } = await import("../src/lib/db/repos/connectio
 const { createProxyPool } = await import("../src/lib/db/repos/proxyPoolsRepo.js");
 const { disableModels } = await import("../src/lib/db/repos/disabledModelsRepo.js");
 const { getAdapter } = await import("../src/lib/db/driver.js");
-const { resolveConnectionProxy } = await import("../v1.js");
+const { resolveConnectionProxy } = await import("../src/routes/v1/index.js");
 
 await initDb();
 const apiKey = await createApiKey("smoke", "smokemachineid1");
@@ -129,7 +129,6 @@ const conn = await createProviderConnection({
 });
 await disableModels("oc", ["mimo-v2.6-flash-free"]);
 
-// Proxy resolution: pool URL must be forwarded as the connection proxy.
 const resolvedProxy = await resolveConnectionProxy({
   ...conn,
   providerSpecificData: { proxyPoolId: pool.id },
@@ -142,9 +141,6 @@ check(
   JSON.stringify(resolvedProxy)
 );
 
-// ---------------------------------------------------------------------------
-// Boot server
-// ---------------------------------------------------------------------------
 const port = await freePort();
 const base = `http://127.0.0.1:${port}`;
 console.log(`booting on ${base}, DATA_DIR=${dataDir}, mock=${mockBase}`);
@@ -183,7 +179,6 @@ const chatBody = (model, stream = false) =>
 try {
   await waitForHealth();
 
-  // --- Auth gate ------------------------------------------------------------
   for (const [name, url, init] of [
     ["GET /v1/models", "/v1/models", {}],
     ["POST /v1/chat/completions", "/v1/chat/completions", { method: "POST", headers: { "content-type": "application/json" }, body: chatBody("oc/big-pickle") }],
@@ -200,7 +195,6 @@ try {
   const dead = await fetch(`${base}/v1/models`, { headers: { authorization: `Bearer ${deadKey.key}` } });
   check("GET /v1/models disabled key -> 401", dead.status === 401, `status=${dead.status}`);
 
-  // --- Models list ----------------------------------------------------------
   const modelsRes = await fetch(`${base}/v1/models`, { headers: auth });
   const models = await modelsRes.json().catch(() => ({}));
   const ids = (models.data || []).map((m) => m.id);
@@ -215,7 +209,6 @@ try {
   const xKey = await fetch(`${base}/v1/models`, { headers: { "x-api-key": apiKey.key } });
   check("GET /v1/models x-api-key header -> 200", xKey.status === 200, `status=${xKey.status}`);
 
-  // --- Disabled model rejected at routing -----------------------------------
   const disabledChat = await fetch(`${base}/v1/chat/completions`, {
     method: "POST",
     headers: { "content-type": "application/json", ...auth },
@@ -224,7 +217,6 @@ try {
   check("POST chat disabled model -> 404 (not routed)", disabledChat.status === 404, `status=${disabledChat.status}`);
   check("disabled model never reached upstream", !upstreamRequests.some((r) => JSON.stringify(r.body || "").includes("mimo-v2.6-flash-free")));
 
-  // --- Routing: chat lane (non-streaming aggregation) ------------------------
   const chat = await fetch(`${base}/v1/chat/completions`, {
     method: "POST",
     headers: { "content-type": "application/json", ...auth },
@@ -244,7 +236,6 @@ try {
     toolNames.includes("read") && toolNames.includes("shell") && sysText.includes("<env>"),
     toolNames.join(","));
 
-  // --- Routing: streaming forwarded as SSE -----------------------------------
   const streamRes = await fetch(`${base}/v1/chat/completions`, {
     method: "POST",
     headers: { "content-type": "application/json", ...auth },
@@ -265,7 +256,6 @@ try {
       streamText.includes("[DONE]"),
     `status=${streamRes.status} ct=${streamRes.headers.get("content-type")} content=${JSON.stringify(streamedContent)}`);
 
-  // --- Routing: responses lane via /v1/responses ------------------------------
   const respStream = await fetch(`${base}/v1/responses`, {
     method: "POST",
     headers: { "content-type": "application/json", ...auth },
@@ -277,7 +267,6 @@ try {
     `status=${respStream.status} body=${respText.slice(0, 200)}`);
   check("upstream responses lane hit", upstreamRequests.some((r) => r.url === "/inference/v1/responses"));
 
-  // Cross-format: OpenAI client, responses-lane model, non-streaming.
   const cross = await fetch(`${base}/v1/chat/completions`, {
     method: "POST",
     headers: { "content-type": "application/json", ...auth },
@@ -288,7 +277,6 @@ try {
     cross.status === 200 && crossJson.choices?.[0]?.message?.content === "hello",
     `status=${cross.status} body=${JSON.stringify(crossJson).slice(0, 200)}`);
 
-  // --- Routing: messages lane -------------------------------------------------
   const msgRes = await fetch(`${base}/v1/messages`, {
     method: "POST",
     headers: { "content-type": "application/json", "anthropic-version": "2023-06-01", ...auth },
@@ -311,9 +299,6 @@ try {
   mockUpstream.close();
 }
 
-// ---------------------------------------------------------------------------
-// Usage rows recorded (read back from the scratch DB after shutdown)
-// ---------------------------------------------------------------------------
 try {
   const { getUsageHistory } = await import("../src/lib/db/repos/usageRepo.js");
   const { getAdapter: ga } = await import("../src/lib/db/driver.js");
