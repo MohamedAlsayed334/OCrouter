@@ -10,6 +10,8 @@ import { createAuth } from "./auth.js";
 import { getAdapter } from "./src/lib/db/driver.js";
 import { initDb } from "./src/lib/db/index.js";
 import { flushRequestDetails } from "./src/lib/db/repos/requestDetailsRepo.js";
+import { handleV1Models, handleV1Chat } from "./v1.js";
+import { FORMATS } from "./open-sse/translator/formats.js";
 
 // Optional .env support without a dependency (Node >= 22). Silently skipped if absent.
 try {
@@ -208,6 +210,17 @@ register("GET", "/api/auth/me", async (req, res) => {
 register("GET", "/api/admin/ping", async (req, res) => {
   sendJson(res, 200, { ok: true });
 }, { admin: true });
+
+// OpenCode routing (Session 2): API-key gated /v1. The /v1/v1/* aliases cover
+// clients that already append /v1 to a base URL ending in /v1.
+register("GET", "/v1/models", handleV1Models);
+register("GET", "/v1/v1/models", handleV1Models);
+register("POST", "/v1/chat/completions", handleV1Chat(FORMATS.OPENAI, "/v1/chat/completions"));
+register("POST", "/v1/v1/chat/completions", handleV1Chat(FORMATS.OPENAI, "/v1/chat/completions"));
+register("POST", "/v1/responses", handleV1Chat(FORMATS.OPENAI_RESPONSES, "/v1/responses"));
+register("POST", "/v1/v1/responses", handleV1Chat(FORMATS.OPENAI_RESPONSES, "/v1/responses"));
+register("POST", "/v1/messages", handleV1Chat(FORMATS.CLAUDE, "/v1/messages"));
+register("POST", "/v1/v1/messages", handleV1Chat(FORMATS.CLAUDE, "/v1/messages"));
 
 export function createServer() {
   const server = http.createServer(async (req, res) => {
