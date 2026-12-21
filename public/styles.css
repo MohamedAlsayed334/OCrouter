@@ -874,7 +874,6 @@ tbody tr:hover {
   padding: 10px 12px;
   box-shadow: var(--shadow);
   font-size: 13px;
-  transition: opacity 0.18s ease, transform 0.18s ease;
 }
 
 .toast.ok {
@@ -883,11 +882,6 @@ tbody tr:hover {
 
 .toast.err {
   border-left-color: var(--err);
-}
-
-.toast.toast-out {
-  opacity: 0;
-  transform: translateY(6px);
 }
 
 /* Responsive */
@@ -1113,4 +1107,117 @@ tbody tr:hover {
   align-items: center;
   gap: 4px;
   flex-shrink: 0;
+}
+
+/* Smooth toast fade-out */
+.toast {
+  transition: opacity 0.18s ease, transform 0.18s ease;
+}
+
+.toast.toast-out {
+  opacity: 0;
+  transform: translateY(6px);
+}
+
+/* Usage auto-refresh control */
+.auto-refresh-control {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 3px 6px 3px 9px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg-elevated);
+  height: 32px;
+}
+
+.auto-refresh-control .field-inline {
+  font-size: 12.5px;
+  gap: 6px;
+  white-space: nowrap;
+}
+
+.interval-select {
+  min-width: 58px;
+  padding: 2px 6px;
+  height: 24px;
+  font-size: 12px;
+  border-color: var(--border);
+}
+
+.live-badge {
+  gap: 6px;
+}
+
+.live-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--ok);
+  animation: live-pulse 1.6s ease-in-out infinite;
+}
+
+@keyframes live-pulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.45; transform: scale(0.85); }
+}
+
+/* Usage Phase 2: quick filter chips & expandable error detail rows */
+.quick-chips {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.chip-btn {
+  appearance: none;
+  border: 1px solid var(--border);
+  background: var(--bg-elevated);
+  color: var(--text-muted);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  padding: 5px 10px;
+  height: 32px;
+  border-radius: 999px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.12s ease, color 0.12s ease, border-color 0.12s ease;
+}
+
+.chip-btn:hover {
+  background: var(--bg-subtle);
+  color: var(--text);
+}
+
+.chip-btn.is-active {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.chip-btn.chip-err.is-active {
+  background: var(--err-soft);
+  border-color: var(--err);
+  color: var(--err);
+}
+
+.log-row-expandable {
+  cursor: pointer;
+}
+
+.log-detail-row:hover {
+  background: transparent;
+}
+
+.log-detail-box {
+  padding: 8px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid rgba(185, 28, 28, 0.25);
+  background: var(--err-soft);
+  color: var(--err);
+  font-family: var(--mono);
+  font-size: 12px;
+  white-space: pre-wrap;
+  word-break: break-word;
 }

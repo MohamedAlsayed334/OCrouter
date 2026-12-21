@@ -1,6 +1,5 @@
 // Usage tab: summary cards, CSS-only history chart, model/endpoint breakdown,
-// paginated & filterable logs, and explicit Refresh button.
-// Zero background polling timers, zero EventSource/SSE, zero WebSocket.
+// paginated & filterable logs, manual Refresh button, and optional Auto-refresh toggle.
 
 const RANGES = [
   { value: "today", label: "Today" },
@@ -11,7 +10,33 @@ const RANGES = [
   { value: "all", label: "All time" },
 ];
 
+const INTERVALS = [
+  { value: 5000, label: "5s" },
+  { value: 10000, label: "10s" },
+  { value: 30000, label: "30s" },
+  { value: 60000, label: "60s" },
+];
+
 const PAGE_SIZE = 25;
+const STORAGE_AUTO_KEY = "ocrouter_usage_autorefresh";
+const STORAGE_INTERVAL_KEY = "ocrouter_usage_interval";
+
+function readSavedAutoRefresh() {
+  try {
+    return localStorage.getItem(STORAGE_AUTO_KEY) === "true";
+  } catch {
+    return false;
+  }
+}
+
+function readSavedInterval() {
+  try {
+    const val = Number(localStorage.getItem(STORAGE_INTERVAL_KEY));
+    return INTERVALS.some((i) => i.value === val) ? val : 10000;
+  } catch {
+    return 10000;
+  }
+}
 
 let state = {
   range: "7d",
@@ -23,8 +48,54 @@ let state = {
   modelFilter: "",
   statusFilter: "",
   loading: false,
+  refreshing: false,
+  lastUpdated: null,
   error: null,
+  expandedLogId: null,
+  autoRefresh: readSavedAutoRefresh(),
+  refreshIntervalMs: readSavedInterval(),
 };
+
+let autoTimer = null;
+let activeContainer = null;
+let activeCtx = null;
+let visibilityBound = false;
+
+function stopAutoTimer() {
+  if (autoTimer) {
+    clearInterval(autoTimer);
+    autoTimer = null;
+  }
+}
+
+function startAutoTimer() {
+  stopAutoTimer();
+  if (!state.autoRefresh || !activeContainer || !activeCtx) return;
+  autoTimer = setInterval(() => {
+    if (!activeContainer || activeContainer.hidden || document.hidden) return;
+    if (state.loading || state.refreshing) return;
+    load(activeContainer, activeCtx, { silent: true });
+  }, state.refreshIntervalMs);
+}
+
+function bindVisibilityOnce() {
+  if (visibilityBound) return;
+  visibilityBound = true;
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden && state.autoRefresh && activeContainer && !activeContainer.hidden && !state.loading && !state.refreshing) {
+      load(activeContainer, activeCtx, { silent: true });
+    }
+  });
+}
+
+function formatTime(date) {
+  if (!date) return "";
+  return date.toLocaleTimeString(undefined, {
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+  });
+}
 
 function renderChart(buckets, ui) {
   if (!buckets.length) {
@@ -75,6 +146,7 @@ function render(container, ctx) {
   const pageEnd = Math.min(state.offset + state.logs.length, state.logsTotal);
   const hasPrev = state.offset > 0;
   const hasNext = state.offset + PAGE_SIZE < state.logsTotal;
+  const isBusy = state.loading || state.refreshing;
 
   const modelOptions = Array.isArray(s?.byModel)
     ? s.byModel.map((m) => m.model).filter(Boolean)
@@ -104,15 +176,24 @@ function render(container, ctx) {
           <div class="stat-note">${ui.formatNumber(s?.totalPromptTokens || 0)} in · ${ui.formatNumber(s?.totalCompletionTokens || 0)} out</div>
         </div>
         <div class="stat-card">
-          <div class="stat-label">Avg latency</div>
+          <div class="stat-label">Latency</div>
           <div class="stat-value">${ui.esc(ui.formatLatency(s?.avgLatencyMs))}</div>
-          <div class="stat-note">Across recorded requests</div>
+          <div class="stat-note">Avg · p95 ${ui.esc(ui.formatLatency(s?.p95LatencyMs))}</div>
         </div>
       </div>
 
       <div class="card">
-        <h2 class="card-title">Request History</h2>
-        <p class="card-subtitle">${state.range === "today" || state.range === "24h" ? "Hourly buckets" : "Daily buckets"} (manual refresh only).</p>
+        <div class="card-header-row" style="margin-bottom:8px">
+          <div>
+            <h2 class="card-title">Request History</h2>
+            <p class="card-subtitle">${state.range === "today" || state.range === "24h" ? "Hourly buckets" : "Daily buckets"}${state.lastUpdated ? ` · Updated ${ui.esc(formatTime(state.lastUpdated))}` : ""}</p>
+          </div>
+          ${
+            state.autoRefresh
+              ? `<span class="badge badge-ok live-badge"><span class="live-dot" aria-hidden="true"></span>Live · ${ui.esc(state.refreshIntervalMs / 1000)}s</span>`
+              : ""
+          }
+        </div>
         ${renderChart(state.history, ui)}
       </div>
 
@@ -129,7 +210,8 @@ function render(container, ctx) {
                         <th>Model</th>
                         <th class="td-num">Requests</th>
                         <th class="td-num">Errors</th>
-                        <th class="td-num">Tokens</th>
+                        <th class="td-num">Latency</th>
+                        <th class="td-num">Tokens (in/out)</th>
                       </tr>
                     </thead>
                     <tbody>
@@ -140,7 +222,8 @@ function render(container, ctx) {
                           <td><code class="mono">${ui.esc(m.model)}</code></td>
                           <td class="td-num">${ui.formatNumber(m.requests)}</td>
                           <td class="td-num">${ui.formatNumber(m.errors)}</td>
-                          <td class="td-num">${ui.formatNumber(m.totalTokens)}</td>
+                          <td class="td-num muted">${ui.esc(ui.formatLatency(m.avgLatencyMs))}</td>
+                          <td class="td-num" title="${ui.formatNumber(m.promptTokens || 0)} in · ${ui.formatNumber(m.completionTokens || 0)} out">${ui.formatNumber(m.totalTokens)} <span class="muted small">(${ui.formatNumber(m.promptTokens || 0)}/${ui.formatNumber(m.completionTokens || 0)})</span></td>
                         </tr>
                       `
                         )
@@ -235,9 +318,12 @@ function render(container, ctx) {
                   </thead>
                   <tbody>
                     ${state.logs
-                      .map(
-                        (log) => `
-                      <tr>
+                      .map((log) => {
+                        const isErr = log.status !== "ok";
+                        const hasDetail = isErr || Boolean(log.error);
+                        const isExpanded = state.expandedLogId === log.id;
+                        return `
+                      <tr class="${hasDetail ? "log-row-expandable" : ""}" ${hasDetail ? `data-action="toggle-log" data-log-id="${ui.esc(log.id)}" title="Click to inspect error details"` : ""}>
                         <td class="muted" style="white-space:nowrap">${ui.esc(ui.formatDate(log.timestamp))}</td>
                         <td><code class="mono">${ui.esc(log.endpoint || "—")}</code></td>
                         <td><code class="mono">${ui.esc(log.model || "—")}</code></td>
@@ -245,15 +331,20 @@ function render(container, ctx) {
                           ${log.apiKeyName ? ui.esc(log.apiKeyName) : `<code class="mono muted">${ui.esc(log.apiKeyMasked || "—")}</code>`}
                         </td>
                         <td>
-                          <span class="badge ${log.status === "ok" ? "badge-ok" : "badge-err"}">
+                          <span class="badge ${isErr ? "badge-err" : "badge-ok"}">
                             ${ui.esc(log.status)}${log.statusCode ? ` ${ui.esc(log.statusCode)}` : ""}
-                          </span>
+                          </span>${hasDetail ? ` <span class="muted small">${isExpanded ? "▴" : "▾"}</span>` : ""}
                         </td>
                         <td class="td-num muted">${ui.esc(ui.formatLatency(log.latencyMs))}</td>
-                        <td class="td-num">${ui.formatNumber(log.totalTokens || 0)}</td>
+                        <td class="td-num" title="${ui.formatNumber(log.promptTokens || 0)} in · ${ui.formatNumber(log.completionTokens || 0)} out">${ui.formatNumber(log.totalTokens || 0)}</td>
                       </tr>
-                    `
-                      )
+                      ${
+                        hasDetail && isExpanded
+                          ? `<tr class="log-detail-row"><td colspan="7"><div class="log-detail-box"><strong>Error detail:</strong> ${ui.esc(log.error || "No error message recorded for this request (older logs created before error capture won't include upstream messages).")}</div></td></tr>`
+                          : ""
+                      }
+                    `;
+                      })
                       .join("")}
                   </tbody>
                 </table>
@@ -276,14 +367,43 @@ function render(container, ctx) {
     <div class="section-header">
       <div>
         <h1>Usage</h1>
-        <p>Request metrics, token counts, and logs. Click Refresh to update.</p>
+        <p>Request metrics, token counts, and logs.</p>
       </div>
-      <div class="row">
+      <div class="row usage-controls">
+        <div class="quick-chips" role="group" aria-label="Quick filters">
+          <button type="button" class="chip-btn ${state.range === "24h" ? "is-active" : ""}" data-action="quick-range" data-range="24h">24h</button>
+          <button type="button" class="chip-btn ${state.range === "7d" ? "is-active" : ""}" data-action="quick-range" data-range="7d">7d</button>
+          <button type="button" class="chip-btn chip-err ${state.statusFilter === "error" ? "is-active" : ""}" data-action="quick-errors">Errors only</button>
+        </div>
         <select class="select select-sm" data-action="range" aria-label="Time range">
           ${RANGES.map((r) => `<option value="${r.value}" ${state.range === r.value ? "selected" : ""}>${r.label}</option>`).join("")}
         </select>
-        <button type="button" class="btn btn-primary btn-sm" data-action="refresh" ${state.loading ? "disabled" : ""}>
-          ${state.loading ? `<span class="spinner spinner-sm"></span> Refreshing` : "Refresh"}
+        <div class="auto-refresh-control">
+          <label class="field-inline" title="Automatically refresh usage data while this tab is open">
+            <span class="switch">
+              <input type="checkbox" data-action="toggle-auto-refresh" ${state.autoRefresh ? "checked" : ""} />
+              <span class="switch-track"></span>
+            </span>
+            <span>Auto-refresh</span>
+          </label>
+          <select
+            class="select select-sm interval-select"
+            data-action="refresh-interval"
+            aria-label="Auto-refresh interval"
+            ${state.autoRefresh ? "" : "disabled"}
+          >
+            ${INTERVALS.map((i) => `<option value="${i.value}" ${state.refreshIntervalMs === i.value ? "selected" : ""}>${i.label}</option>`).join("")}
+          </select>
+        </div>
+        <button
+          type="button"
+          class="icon-btn"
+          data-action="refresh"
+          title="Refresh usage now"
+          aria-label="Refresh usage now"
+          ${isBusy ? "disabled" : ""}
+        >
+          ${isBusy ? `<span class="spinner spinner-sm"></span>` : ui.icons.refresh}
         </button>
       </div>
     </div>
@@ -309,13 +429,35 @@ function bind(container, ctx) {
   const { api, ui } = ctx;
 
   container.querySelector('[data-action="refresh"]')?.addEventListener("click", () => {
-    load(container, ctx);
+    load(container, ctx, { silent: Boolean(state.stats) });
   });
 
   container.querySelector('[data-action="range"]')?.addEventListener("change", (e) => {
     state.range = e.target.value;
     state.offset = 0;
     load(container, ctx);
+  });
+
+  container.querySelector('[data-action="toggle-auto-refresh"]')?.addEventListener("change", (e) => {
+    state.autoRefresh = Boolean(e.target.checked);
+    try { localStorage.setItem(STORAGE_AUTO_KEY, String(state.autoRefresh)); } catch {}
+    if (state.autoRefresh) {
+      startAutoTimer();
+      ui.toast(`Auto-refresh enabled (every ${state.refreshIntervalMs / 1000}s)`, "ok");
+    } else {
+      stopAutoTimer();
+      ui.toast("Auto-refresh disabled", "info");
+    }
+    render(container, ctx);
+  });
+
+  container.querySelector('[data-action="refresh-interval"]')?.addEventListener("change", (e) => {
+    const val = Number(e.target.value);
+    if (!INTERVALS.some((i) => i.value === val)) return;
+    state.refreshIntervalMs = val;
+    try { localStorage.setItem(STORAGE_INTERVAL_KEY, String(val)); } catch {}
+    if (state.autoRefresh) startAutoTimer();
+    render(container, ctx);
   });
 
   const applyFilters = async () => {
@@ -351,6 +493,35 @@ function bind(container, ctx) {
     }
   });
 
+  container.querySelectorAll('[data-action="quick-range"]').forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const next = btn.getAttribute("data-range");
+      if (!next || state.range === next) return;
+      state.range = next;
+      state.offset = 0;
+      load(container, ctx);
+    });
+  });
+
+  container.querySelector('[data-action="quick-errors"]')?.addEventListener("click", async () => {
+    state.statusFilter = state.statusFilter === "error" ? "" : "error";
+    state.offset = 0;
+    try {
+      await fetchLogs(api);
+      render(container, ctx);
+    } catch (err) {
+      if (err?.status !== 401) ui.toast(err?.message || "Failed to filter logs", "err");
+    }
+  });
+
+  container.querySelectorAll('[data-action="toggle-log"]').forEach((row) => {
+    row.addEventListener("click", () => {
+      const id = Number(row.getAttribute("data-log-id"));
+      state.expandedLogId = state.expandedLogId === id ? null : id;
+      render(container, ctx);
+    });
+  });
+
   container.querySelector('[data-action="next-page"]')?.addEventListener("click", async () => {
     state.offset += PAGE_SIZE;
     try {
@@ -362,10 +533,19 @@ function bind(container, ctx) {
   });
 }
 
-export async function load(container, ctx) {
-  state.loading = true;
-  state.error = null;
+export async function load(container, ctx, { silent = false } = {}) {
+  activeContainer = container;
+  activeCtx = ctx;
+  bindVisibilityOnce();
+
+  if (silent) {
+    state.refreshing = true;
+  } else {
+    state.loading = true;
+    state.error = null;
+  }
   render(container, ctx);
+
   try {
     const rangeParam = encodeURIComponent(state.range);
     const [stats, historyRes] = await Promise.all([
@@ -375,11 +555,18 @@ export async function load(container, ctx) {
     ]);
     state.stats = stats;
     state.history = Array.isArray(historyRes?.buckets) ? historyRes.buckets : [];
+    state.lastUpdated = new Date();
+    state.error = null;
   } catch (err) {
-    state.error = err?.message || "Failed to load usage data";
-    if (err?.status === 401) throw err;
+    if (!silent) state.error = err?.message || "Failed to load usage data";
+    if (err?.status === 401) {
+      stopAutoTimer();
+      throw err;
+    }
   } finally {
     state.loading = false;
+    state.refreshing = false;
   }
   render(container, ctx);
+  if (state.autoRefresh) startAutoTimer();
 }

@@ -10,7 +10,7 @@ WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci --omit=dev && npm cache clean --force
 
-COPY server.js auth.js v1.js admin.js ./
+COPY server.js app.js ./
 COPY open-sse ./open-sse
 COPY public ./public
 COPY src ./src
