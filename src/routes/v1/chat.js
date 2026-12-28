@@ -2,12 +2,10 @@
 import { OpenCodeExecutor } from "../../../open-sse/executors/opencode.js";
 import { FORMATS } from "../../../open-sse/translator/formats.js";
 import { translateRequest, needsTranslation } from "../../../open-sse/translator/index.js";
-import { isMuseSparkModel } from "../../../open-sse/providers/models/helpers.js";
 import { createSSETransformStreamWithLogger, createPassthroughStreamWithLogger } from "../../../open-sse/utils/stream.js";
 import { takeRenamedToolNames, restoreToolNames } from "../../../open-sse/utils/opencodeFingerprint.js";
 import { resolveSessionId } from "../../../open-sse/utils/sessionManager.js";
 import { parseUpstreamError } from "../../../open-sse/utils/error.js";
-import { convertResponsesStreamToJson } from "../../../open-sse/transformer/streamToJsonConverter.js";
 import { getDisabledModels } from "../../lib/db/repos/disabledModelsRepo.js";
 import {
   PROVIDER_ID,

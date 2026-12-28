@@ -2,8 +2,6 @@
 import { DEFAULT_THINKING_CLAUDE_SIGNATURE } from "../../config/defaultThinkingSignature.js";
 import { ROLE, CLAUDE_BLOCK } from "../schema/index.js";
 import { adjustMaxTokens } from "./maxTokens.js";
-import { applyCloaking } from "../../utils/claudeCloaking.js";
-import { resolveSessionId } from "../../utils/sessionManager.js";
 import { isValidClaudeSignature } from "../../utils/claudeSignature.js";
 import { restoreClaudeThinking, isKnownClaudeSignature } from "../../services/claudeThinkingStore.js";
 import { PROVIDERS } from "../../providers/index.js";
@@ -555,7 +553,7 @@ export function hoistToolResultImages(body) {
   return touched ? { ...body, messages } : body;
 }
 
-export function prepareClaudeRequest(body, provider = null, apiKey = null, connectionId = null, rawHeaders = null, sessionId = null) {
+export function prepareClaudeRequest(body, provider = null) {
   // Older MiniMax models reject output_config, while M4 accepts output_config.effort.
   if (PROVIDERS[provider]?.quirks?.dropOutputConfig && body.model !== "MiniMax-M4") {
     delete body.output_config;
@@ -803,13 +801,6 @@ export function prepareClaudeRequest(body, provider = null, apiKey = null, conne
 
   // A tool loop's final tool results: cached now, so the next step reads them.
   markFinalToolResults(body);
-
-  // Apply cloaking for OAuth tokens (billing header + fake user ID)
-  // session_id in user_id must match X-Claude-Code-Session-Id for fingerprint consistency
-  if ((provider === "claude" || provider?.startsWith("anthropic-compatible")) && apiKey) {
-    const sid = sessionId || resolveSessionId({ headers: rawHeaders, body, connectionId, scope: "claude" });
-    body = applyCloaking(body, apiKey, sid);
-  }
 
   return body;
 }

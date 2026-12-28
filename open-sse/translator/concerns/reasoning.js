@@ -1,5 +1,5 @@
 import { ROLE } from "../schema/index.js";
-import { extractTextContent } from "../formats/gemini.js";
+import { extractTextContent } from "./text.js";
 
 // Mistral chat content part type carrying reasoning (OpenAI-side, not a Claude block).
 const MISTRAL_THINKING_PART = "thinking";

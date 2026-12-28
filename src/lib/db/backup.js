@@ -25,14 +25,6 @@ export function makeBackupDir(label) {
   return dir;
 }
 
-export function backupFile(srcPath, destDir, destName = null) {
-  if (!fs.existsSync(srcPath)) return null;
-  const name = destName || path.basename(srcPath);
-  const dest = path.join(destDir, name);
-  fs.copyFileSync(srcPath, dest);
-  return dest;
-}
-
 // Lightweight DB backup via ATTACH: create an empty sqlite file, copy every
 // table EXCEPT the excluded ones into it. Avoids duplicating the huge
 // observability log, so the backup stays small regardless of DB size.
