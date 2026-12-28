@@ -1,5 +1,4 @@
 // OCRouter — Non-streaming SSE aggregation & JSON format converters for /v1.
-import { convertResponsesStreamToJson } from "../../../open-sse/transformer/streamToJsonConverter.js";
 import { openAICompletionToClaudeMessage } from "../../../open-sse/translator/concerns/claudeMessage.js";
 import { extractReasoningText } from "../../../open-sse/translator/concerns/reasoning.js";
 import { FORMATS } from "../../../open-sse/translator/formats.js";

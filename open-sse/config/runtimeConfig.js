@@ -14,9 +14,6 @@ export const HTTP_STATUS = {
   GATEWAY_TIMEOUT: 504
 };
 
-// Re-export error config (backward compat)
-export { ERROR_TYPES, DEFAULT_ERROR_MESSAGES, BACKOFF_CONFIG, COOLDOWN_MS } from "./errorConfig.js";
-
 // Cache TTLs (seconds)
 export const CACHE_TTL = {
   userInfo: 300,    // 5 minutes
