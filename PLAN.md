@@ -1,445 +1,248 @@
-# OCRouter-slim — PLAN / handoff
+# OCRouter — Architecture & API Contract
 
-Standalone slim Node server extracted from `OCrouter/` (the original repo is
-kept untouched as reference). This project lives in `OCRouter-slim/` — the
-`sibling of OCrouter/` role the issue file calls `slim/`. All `slim/...` paths
-in the issue files map to this repo's root.
+This document describes the runtime design, HTTP routes, and database contract
+of OCRouter, a standalone OpenCode-only AI routing gateway. For setup and
+configuration, see [README.md](README.md); for repository conventions, see
+[AGENTS.md](AGENTS.md).
 
-## Status by session
+## Design goals
 
-| Session | Scope | State |
-|---|---|---|
-| 1 | Core extraction, slim server skeleton, DB layer, password auth, static serving, health | **Done** |
-| 2 | OpenCode routing (`/v1`) + API-key gate | **Done** |
-| 3 | Admin REST APIs | **Done** |
-| 4 | Static frontend (multi-file) | **Done** |
-| 5 | Cleanup, packaging, verification | **Done** |
+1. **OpenCode only** — a single upstream provider (`opencode`), with no
+   multi-provider catalog, OAuth flows, or MITM interception.
+2. **Zero build step** — `node:http` on the server, native ES modules in the
+   browser. `npm start` runs the app directly.
+3. **Minimal dependencies** — `sql.js` and `undici` required, `better-sqlite3`
+   optional; SQLite adapters also support `node:sqlite` and `bun:sqlite`.
+4. **Portable state** — all persistent state lives in one SQLite database under
+   `DATA_DIR` (`<DATA_DIR>/db/data.sqlite`).
 
-## Folder layout
+## Request lifecycle
 
-```
-server.js                  node:http server + router table + graceful shutdown
-auth.js                    scrypt password verify + HMAC session cookie + requireAdmin()
-v1.js                      OpenCode /v1 routing, API-key gate, proxy resolution, usage hook
-admin.js                   Admin REST API handlers (keys, endpoint, opencode, proxy-pools, usage)
-public/                    Multi-file static ES-module UI (zero build step, zero polling)
-  index.html               login view + app shell with 4-tab nav, modal & toast roots
-  styles.css               responsive light/dark CSS (variables, tables, forms, CSS bar chart)
-  api.js                   fetch wrapper (cookies, JSON errors, 401 -> login redirect)
-  app.js                   auth bootstrap, login/logout, lazy tab loader, shared UI helpers
-  tabs/keys.js             Endpoint & Keys tab (copy URLs, create/copy/toggle/revoke keys)
-  tabs/opencode.js         OpenCode tab (connections + proxy pool dropdown, model toggles)
-  tabs/proxies.js          Proxy Pools tab (CRUD + on-demand test with spinner & result)
-  tabs/usage.js            Usage tab (stats, CSS bar chart, paginated logs, manual refresh)
-scripts/smoke-test.mjs     `npm test` — boots a scratch server and checks Session 1 contract
-scripts/smoke-v1.mjs       `npm run test:v1` — mock-upstream /v1 auth, routing, stream & usage checks
-scripts/smoke-admin.mjs    `npm run test:admin` — verifies all admin REST APIs, auth, CRUD, test & usage
-open-sse/                  OpenCode executor, TLS client, fingerprint & transitive deps (77 files)
-src/mitm/antigravityIdeVersion.js  transitive helper imported by open-sse
-src/lib/dataDir.js         DATA_DIR resolution (from OCrouter/src/lib/dataDir.js)
-src/lib/db/                SQLite layer copied from OCrouter/src/lib/db/
-  driver.js                driver selection: bun:sqlite → better-sqlite3 → node:sqlite (22.5+) → sql.js
-  index.js               barrel exports for the copied repos + initDb/exportDb/importDb
-  paths.js schema.js version.js backup.js migrate.js
-  adapters/                betterSqlite / bunSqlite / nodeSqlite / sqljs
-  helpers/                 jsonCol, metaStore, nullBytes
-  migrations/              001-initial
-  repos/                   apiKeys, connections, disabledModels, proxyPools,
-                           settings, usage, requestDetails
-src/shared/constants/      keyAccess.js, apiKeys.js (needed by apiKeysRepo)
-src/shared/utils/          keyAccess.js, keyLimits.js, apiKey.js (needed by apiKeysRepo)
+```text
+client → app.js (node:http router, JSON body limit, auth guard)
+  ├─ /health, /api/auth/*                  → app.js
+  ├─ /api/* (cookie-protected)             → src/routes/admin/*
+  ├─ /v1/* (API-key protected)             → src/routes/v1/*
+  │    → key/access/expiry/limit checks → model resolution & disabled-model filter
+  │    → open-sse/executors/opencode.js  (headers, fingerprint, proxy/TLS)
+  │    → open-sse/translator/*           (format conversion, SSE/JSON response)
+  │    → usageRepo.saveRequestUsage()    (async, non-blocking)
+  └─ GET/HEAD everything else             → traversal-safe static files in public/
 ```
 
-Not copied in Session 1: `nodesRepo`, `combosRepo`, `aliasRepo`, `pricingRepo`
-(their tables still exist in the schema and in `exportDb`/`importDb`).
-Adaptations made while copying — no behavior changes beyond these:
+`server.js` loads `./.env` (Node ≥ 22), calls `initDb()`, starts the listener,
+and flushes pending request-detail writes on `SIGINT`/`SIGTERM`.
 
-- `uuid` → `node:crypto` `randomUUID` (`apiKeysRepo`, `connectionsRepo`, `proxyPoolsRepo`).
-- `@/…` imports → relative paths (no Next.js alias in plain Node).
-- Adapters: removed the periodic WAL-checkpoint `setInterval` and self-registered
-  `SIGINT`/`SIGTERM`/`beforeExit` handlers — the server owns lifecycle and calls
-  `adapter.close()` on shutdown. There are no `setInterval` loops in the slim tree.
-- `requestDetailsRepo`: removed its self-registered signal handlers; exports
-  `flushRequestDetails()` for the server's shutdown path. Its debounced write
-  still uses a one-shot `setTimeout` after `saveRequestDetail()` calls.
-- `usageRepo`: `calculateCost()` is a stub returning 0 (pricing not extracted;
-  a caller-supplied `entry.cost` is preserved), and `getUsageStats()` no longer
-  imports `nodesRepo` (provider-node names are skipped for now).
+Routing is registered in `app.js` via
+`register(method, pattern, handler, { admin })`, which supports exact paths and
+`:param` segments. Handlers receive `(req, res, { params, query, body, url })`.
+JSON bodies are limited by `MAX_BODY_MB` (`413` over limit, `400` invalid JSON);
+unknown `/api/*` routes return `404` JSON.
 
-## Environment variables
+## Layout
 
-| Var | Default | Notes |
+```text
+server.js                  entrypoint (.env, initDb, listen, graceful shutdown)
+app.js                     router, body parser, static serving, /health, auth routes
+src/auth.js                scrypt password verification, HMAC session cookie
+src/lib/dataDir.js         DATA_DIR resolution (default ~/.9router)
+src/lib/db/                driver selection, schema, migrations, backups, repos
+src/routes/v1/             /v1/models, chat/responses/messages, key gate, converters
+src/routes/admin/          /api/endpoint, keys, opencode, models, proxy-pools, usage
+src/shared/                API-key generation, access control, limits
+open-sse/
+  config/                  PROVIDERS barrel, runtime/error/thinking constants
+  providers/               single opencode registry, capabilities, thinking levels
+  executors/               BaseExecutor + OpenCodeExecutor
+  services/                provider config, lazy TLS runtime, thinking store
+  translator/              format registry, concerns, request/response pairs
+  utils/                   proxyFetch, streaming, fingerprint, usage tracking
+public/                    login + 4-tab dashboard (keys, opencode, proxies, usage)
+scripts/smoke-*.mjs        self-contained verification suites
+```
+
+## Configuration
+
+| Variable | Default | Notes |
 |---|---|---|
 | `PORT` | `20128` | HTTP listen port |
-| `HOST` | `0.0.0.0` | HTTP listen host |
-| `DATA_DIR` | OS app dir (`%APPDATA%/9router` on Windows, `~/.9router` otherwise) | SQLite lives at `<DATA_DIR>/db/data.sqlite`. The `9router` default matches OCrouter so an existing data dir can be reused by pointing `DATA_DIR` at it. |
-| `ADMIN_PASSWORD` | unset | Admin login password. Legacy alias `INITIAL_PASSWORD` also honored. If unset and no `settings.adminPasswordHash` (scrypt) is stored, login is disabled: startup warning + `503` from login. Env password takes precedence over the stored hash. |
-| `SESSION_SECRET` | ephemeral random per boot (warning logged) | HMAC-SHA256 key for the session cookie. Set it for sessions to survive restarts. |
-| `MAX_BODY_MB` | `128` | Max JSON request body, in megabytes (LLM payloads) |
+| `HOST` | `0.0.0.0` | HTTP listen address |
+| `PUBLIC_URL` | request origin / proxy headers | Public origin shown in the dashboard |
+| `DATA_DIR` | `~/.9router` (`%APPDATA%/9router` on Windows) | SQLite directory (`<DATA_DIR>/db/data.sqlite`) |
+| `ADMIN_PASSWORD` | `ocrouter` | Admin password (legacy alias `INITIAL_PASSWORD`) |
+| `SESSION_SECRET` | ephemeral per boot | HMAC-SHA256 key for session cookies |
+| `MAX_BODY_MB` | `128` | Max JSON request body size in MB |
 | `AUTH_COOKIE_SECURE` | `false` | Adds `Secure` to the session cookie (HTTPS only) |
-| `OPENCODE_BASE_URL` | unset (`https://opencode.ai`) | Optional upstream override for local/mock OpenCode-compatible endpoints (plaintext `http://` bypasses TLS impersonation) |
+| `OPENCODE_BASE_URL` | `https://opencode.ai` | Upstream override; plaintext `http://` skips TLS impersonation |
 
 `server.js` auto-loads `./.env` via `process.loadEnvFile()` when present
-(Node ≥ 22); otherwise use `node --env-file=.env server.js`. See `.env.example`.
+(Node ≥ 22); on Node 20 use `node --env-file=.env server.js`. See
+[.env.example](.env.example).
 
-## Runtime dependencies
-
-Only `undici` + `sql.js`, with `better-sqlite3` as an optional dependency.
-No Next/React/SAML/UI packages. `wreq-js` stays a lazy runtime download (Session 2).
-
-## Routes (Session 1 contract)
+## Public & auth routes
 
 | Route | Auth | Notes |
 |---|---|---|
 | `GET /health` | none | `{ status, db, uptime, driver }`; `503` if the DB probe fails |
-| `POST /api/auth/login` | password in JSON body | `200` + signed `HttpOnly; SameSite=Lax` `ocrouter_session` cookie; `401` wrong password; `503` password not configured |
-| `POST /api/auth/logout` | any | Clears the session cookie |
-| `GET /api/auth/me` | any | `{ authenticated: boolean }`, never leaks secrets |
-| `GET /api/admin/ping` | admin cookie (`requireAdmin`) | Protected smoke route proving the guard; Session 3 replaces/augments it |
-| `GET /v1/models` (+ `/v1/v1/models`) | API key (`Bearer` or `x-api-key`) | OpenCode model list in OpenAI format; filters disabled models, dead models, and key allow-list |
-| `POST /v1/chat/completions` (+ `/v1/v1/chat/completions`) | API key (`Bearer` or `x-api-key`) | OpenAI chat completions; streaming SSE passthrough & non-streaming aggregation |
-| `POST /v1/responses` (+ `/v1/v1/responses`) | API key (`Bearer` or `x-api-key`) | OpenAI Responses API (responses-lane models, e.g. `muse-spark-*`) |
-| `POST /v1/messages` (+ `/v1/v1/messages`) | API key (`Bearer` or `x-api-key`) | Anthropic Messages API (messages-lane models, e.g. `union-alpha`) |
-| everything else | — | `GET`/`HEAD` falls through to static files in `public/` (traversal-safe); unknown `/api/*` → `404` JSON |
+| `POST /api/auth/login` | password in JSON body | `200` + signed `HttpOnly; SameSite=Lax` `ocrouter_session` cookie; `401` wrong password |
+| `POST /api/auth/logout` | none | Clears the session cookie |
+| `GET /api/auth/me` | none | `{ authenticated: boolean }` |
+| `GET /api/admin/ping` | admin cookie | Protected guard check; returns `{ ok: true }` |
 
-Router: `register(method, pattern, handler, { admin })` in `server.js` supports
-exact paths and `:param` segments; JSON bodies are parsed with the `MAX_BODY_MB`
-limit (`413` over limit, `400` invalid JSON). Handlers receive
-`(req, res, { params, query, body, url })`.
+`/v1/*` routes are also mounted under `/v1/v1/*` for clients that append `/v1`
+to a base URL. Authentication accepts `Authorization: Bearer <key>` or
+`x-api-key: <key>`.
 
-## Auth model
-
-- Passwords verified with `scryptSync` + `timingSafeEqual` (stored format:
-  `scrypt:<saltHex>:<hashHex>` in `settings.adminPasswordHash`).
-- Session cookie value: `<exp>.<uuid>.<base64url HMAC-SHA256>`; 7-day TTL,
-  verified with `timingSafeEqual`. Forged/expired cookies → `401`.
-- `requireAdmin(req, res)` (in `auth.js`, also wired via the router's
-  `{ admin: true }` option) returns `401 { error: "unauthorized" }` JSON.
-
-## Session 2 details (for Sessions 3 & 5)
-
-### Usage record schema (`usageHistory` via `usageRepo.saveRequestUsage`)
-
-Recorded asynchronously (fire-and-forget, never blocks streaming) on every `/v1`
-completion or error:
-
-| Column / field | Value |
+| Route | Description |
 |---|---|
-| `timestamp` | ISO-8601 string |
-| `provider` | `"opencode"` |
-| `model` | stripped model id (e.g. `"big-pickle"`) or `null` for `/v1/models` |
-| `connectionId` | active OpenCode connection id (or `"noauth"`) or `null` |
-| `apiKey` | full API key string (`keyRow.key`) |
-| `endpoint` | `"/v1/models"`, `"/v1/chat/completions"`, `"/v1/responses"`, or `"/v1/messages"` |
-| `status` | `"ok"` (2xx) or `"error"` (non-2xx) |
-| `promptTokens` / `completionTokens` | parsed from upstream/aggregated `usage` (0 when unavailable) |
-| `tokens` (JSON) | `{ prompt_tokens, completion_tokens, input_tokens, output_tokens, total_tokens? }` |
-| `meta` (JSON) | `{ apiKeyId, apiKeyName, statusCode, latencyMs }` |
+| `GET /v1/models` | OpenCode model list in OpenAI format, honoring key access and disabled models |
+| `POST /v1/chat/completions` | OpenAI chat completions (SSE stream or aggregated JSON) |
+| `POST /v1/responses` | OpenAI Responses API (e.g. `muse-spark-*` models) |
+| `POST /v1/messages` | Anthropic Messages API (e.g. `union-alpha` models) |
 
-`src/lib/db/repos/usageRepo.js` was updated so `saveRequestUsage()` persists
-`entry.meta` instead of hardcoding `{}`.
+## Admin REST API contract
 
-### Extracted `open-sse/` files (77 files)
+Every route below requires the `ocrouter_session` cookie; unauthenticated
+requests return `401 { "error": "unauthorized" }`. Errors use
+`{ "error": "<message>" }` with `400`, `401`, `404`, `409`, or `500`.
 
-Only OpenCode and its transitive dependencies (no other provider executors,
-no `backgroundTokenRefresh.js`, no media/audio/video/image/embedding/search
-handlers):
+### Endpoint & API keys
 
-- `open-sse/config/`: `appConstants.js`, `defaultThinkingSignature.js`, `errorConfig.js`, `googleTtsLanguages.js`, `kiroConstants.js`, `mediaConfig.js`, `providerModels.js`, `providers.js`, `runtimeConfig.js`, `ttsModels.js`
-- `open-sse/executors/`: `base.js`, `opencode.js`
-- `open-sse/providers/`: `capabilities.js`, `index.js`, `pricing.js`, `schema.js`, `shared.js`, `thinkingLevels.js`, `visionPatterns.js`
-- `open-sse/providers/models/`: `helpers.js`, `namePatterns.js`, `schema.js`
-- `open-sse/providers/registry/`: `index.js`, `opencode.js`
-- `open-sse/services/`: `claudeThinkingStore.js`, `lazyRuntime.js`, `oauthCredentialManager.js`, `opencodeTlsClient.js`, `provider.js`, `tokenRefresh.js`
-- `open-sse/transformer/`: `streamToJsonConverter.js`
-- `open-sse/translator/`: `formats.js`, `index.js`
-- `open-sse/translator/concerns/`: `chunk.js`, `claudeMessage.js`, `finishReason.js`, `image.js`, `json.js`, `message.js`, `reasoning.js`, `thinking.js`, `thinkingUnified.js`, `toolCall.js`, `usage.js`
-- `open-sse/translator/formats/`: `claude.js`, `gemini.js`, `maxTokens.js`, `openai.js`, `responsesApi.js`
-- `open-sse/translator/request/`: `claude-to-openai.js`, `openai-responses.js`, `openai-to-claude.js`
-- `open-sse/translator/response/`: `claude-to-openai.js`, `openai-responses.js`, `openai-to-claude.js`
-- `open-sse/translator/schema/`: `blocks.js`, `defaults.js`, `finishReasons.js`, `index.js`, `roles.js`, `streamEvents.js`
-- `open-sse/utils/`: `claudeCliVersion.js`, `claudeCloaking.js`, `claudeSignature.js`, `debugLog.js`, `error.js`, `opencodeFingerprint.js`, `proxyFetch.js`, `reasoningContentInjector.js`, `responsesJsonIdleTimeout.js`, `responsesStreamHelpers.js`, `sessionManager.js`, `sseConstants.js`, `stream.js`, `streamHelpers.js`, `usageTracking.js`, `writableDataDir.js`
-- Plus `src/mitm/antigravityIdeVersion.js` (transitive import).
+- `GET /api/endpoint` → `{ host, port, baseUrl, baseUrls, activeApiKeyCount,
+  totalApiKeyCount, routing: { provider, alias, activeConnections,
+  usingPublicFallback, upstreamBaseUrl } }`. Base URLs are derived from
+  `PUBLIC_URL` and request/forwarded headers.
+- `GET /api/keys` → `{ keys: [ ...maskedKey ] }`.
+- `GET /api/keys/:id/reveal` → `{ id, name, key }` (plaintext on demand).
+- `POST /api/keys` — body `{ name, expiresAt?, access? }`; `201` returns the
+  masked key **plus plaintext `key` once**. Keys have the form
+  `sk-<machineId>-<keyId>-<crc8>`.
+- `PATCH /api/keys/:id` — any subset of `name`, `isActive` (`active` alias),
+  `expiresAt`, `access`; `200` returns the masked key.
+- `DELETE /api/keys/:id` → `{ ok: true, id }`.
 
-## Verification
+Masked key object:
 
-`npm test` (`scripts/smoke-test.mjs`) boots the server against a scratch
-`DATA_DIR`, then checks: `/health` + driver, SQLite file creation, wrong/correct
-login, cookie flags, `/api/auth/me` both ways, protected route `401`/`200`/
-forged-cookie, static index serving, `/../package.json` traversal rejection,
-logout clearing, and clean SIGTERM exit. Verified locally on Node 22 with
-`better-sqlite3` (driver reported by `/health`), plus direct checks of the
-`sql.js` adapter fallback and the no-password `503` path.
-
-`npm run test:v1` (`scripts/smoke-v1.mjs`) seeds an API key, disabled key,
-OpenCode connection, proxy pool, and disabled model in a scratch `DATA_DIR`,
-starts `server.js` with `OPENCODE_BASE_URL` pointing at a local mock upstream,
-and verifies: `resolveConnectionProxy` pool forwarding, `401` OpenAI-style
-rejection on all 4 `/v1` routes (missing/bad/disabled key), `GET /v1/models`
-(including `/v1/v1/models` alias and `x-api-key`), disabled model filtering &
-404 rejection without hitting upstream, chat/responses/messages routing with
-fingerprint tools and session headers, streaming SSE passthrough, non-streaming
-aggregation, clean SIGTERM exit, and `usageHistory` persistence with tokens +
-`meta`.
-
-`npm run test:admin` (`scripts/smoke-admin.mjs`) verifies all Session 3 admin
-REST APIs against a scratch `DATA_DIR` and local mock upstream/proxy: `401`
-rejection on every admin route when unauthenticated, `GET /api/endpoint`, full
-API key CRUD (plaintext returned only on create, masked on list/update,
-`lastUsedAt` populated), OpenCode connection CRUD + secret masking +
-`proxyPoolId` set/clear, OpenCode model list + toggle affecting `GET /v1/models`,
-proxy pool CRUD + credential masking + on-demand `POST /api/proxy-pools/:id/test`
-(pass + timeout/fail) + TLS session cache reset on update/delete + safe
-reference clearing on delete, usage stats/history/paginated logs filtering, and
-`404` on excluded routes (`/api/usage/stream`, deploy routes).
-
-## Session 3 — Admin REST API Contract (for Session 4 Frontend)
-
-Every route below requires the `ocrouter_session` cookie (from `POST /api/auth/login`).
-Unauthenticated requests return `401 { "error": "unauthorized" }`.
-Errors consistently return `{ "error": "<message>" }` with appropriate HTTP status (`400`, `401`, `404`, `409`, `500`).
-
-### Endpoint & API Keys
-
-#### `GET /api/endpoint`
-Response `200`:
-```json
-{
-  "host": "0.0.0.0",
-  "port": 20128,
-  "baseUrl": "http://localhost:20128/v1",
-  "baseUrls": ["http://localhost:20128/v1", "http://127.0.0.1:20128/v1"],
-  "activeApiKeyCount": 2,
-  "totalApiKeyCount": 3,
-  "routing": {
-    "provider": "opencode",
-    "alias": "oc",
-    "activeConnections": 1,
-    "usingPublicFallback": false,
-    "upstreamBaseUrl": "https://opencode.ai"
-  }
-}
-```
-
-#### `GET /api/keys`
-Response `200`:
-```json
-{
-  "keys": [
-    {
-      "id": "uuid",
-      "name": "My App",
-      "keyMasked": "sk-abcd1***ef23",
-      "isActive": true,
-      "createdAt": "2026-12-19T21:00:00.000Z",
-      "lastUsedAt": "2026-12-19T21:05:00.000Z",
-      "expiresAt": null,
-      "access": { "restricted": false, "allow": [] }
-    }
-  ]
-}
-```
-
-#### `POST /api/keys`
-Request body: `{ "name": "My App", "expiresAt": null, "access": { "restricted": false, "allow": [] } }` (`expiresAt` and `access` optional).
-Response `201` (plaintext `key` is returned **once** on creation only):
 ```json
 {
   "id": "uuid",
   "name": "My App",
-  "key": "sk-<machineId>-<keyId>-<crc8>",
   "keyMasked": "sk-abcd1***ef23",
   "isActive": true,
   "createdAt": "2026-12-19T21:00:00.000Z",
-  "lastUsedAt": null,
+  "lastUsedAt": "2026-12-19T21:05:00.000Z",
   "expiresAt": null,
   "access": { "restricted": false, "allow": [] }
 }
 ```
 
-#### `PATCH /api/keys/:id`
-Request body (any subset): `{ "name": "Renamed", "isActive": false, "expiresAt": null, "access": { "restricted": true, "allow": ["big-pickle"] } }`. (`active` boolean accepted as alias for `isActive`.)
-Response `200`: same masked key object as `GET /api/keys` item. `404` if not found.
+`access.restricted = true` limits a key to the model ids in `access.allow`.
 
-#### `DELETE /api/keys/:id`
-Response `200`: `{ "ok": true, "id": "uuid" }`. `404` if not found.
+### OpenCode provider & models
 
-### OpenCode Provider
+- `GET /api/opencode/connections` → `{ connections: [ ...maskedConnection ] }`;
+  secrets are never returned (`apiKeyMasked`, `hasApiKey`, `hasAccessToken`,
+  `hasRefreshToken` only).
+- `POST /api/opencode/connections` — optional fields: `name`, `authType`,
+  `apiKey`, `accessToken`, `refreshToken`, `email`, `priority`, `isActive`,
+  `proxyPoolId`, `enabledModels`; defaults to the public free-lane connection.
+  `201` returns the masked connection; `400` if `proxyPoolId` does not exist,
+  `409` on duplicate apikey name.
+- `PATCH /api/opencode/connections/:id` — any subset of the above;
+  `proxyPoolId` of `null`, `""`, or `"__none__"` clears the assignment.
+- `DELETE /api/opencode/connections/:id` → `{ ok: true, id }`.
+- `GET /api/opencode/models` → `{ models: [{ id, fullId, enabled }] }`.
+- `PATCH /api/opencode/models` — `{ id, enabled }` (or `model`, or `ids: []`);
+  immediately affects `GET /v1/models`, `POST /v1/*`, and `POST /api/models/test`.
+  Returns `{ ok: true, updated: [...], models: [...] }`.
+- `POST /api/models/test` — `{ model }`; sends a short chat completion through
+  the local `/v1/chat/completions` loopback using an active API key and returns
+  `{ ok, latencyMs, status, error }`.
 
-#### `GET /api/opencode/connections`
-Response `200` (secrets are never returned; only masked/boolean indicators):
-```json
-{
-  "connections": [
-    {
-      "id": "uuid",
-      "provider": "opencode",
-      "authType": "apikey",
-      "name": "Primary",
-      "email": null,
-      "priority": 1,
-      "isActive": true,
-      "proxyPoolId": "pool-uuid",
-      "enabledModels": [],
-      "apiKeyMasked": "oc-live-***1234",
-      "hasApiKey": true,
-      "hasAccessToken": false,
-      "hasRefreshToken": false,
-      "testStatus": null,
-      "lastError": null,
-      "createdAt": "2026-12-19T21:00:00.000Z",
-      "updatedAt": "2026-12-19T21:00:00.000Z"
-    }
-  ]
-}
-```
+### Proxy pools
 
-#### `POST /api/opencode/connections`
-Request body (all fields optional; defaults to public free-lane OAuth connection if no `apiKey`/`accessToken`):
-`{ "name": "Primary", "authType": "apikey", "apiKey": "...", "accessToken": "...", "refreshToken": "...", "email": "...", "priority": 1, "isActive": true, "proxyPoolId": "pool-uuid", "enabledModels": [] }`
-Response `201`: masked connection object. `400` if `proxyPoolId` does not exist; `409` on duplicate apikey name.
+Deploy routes (`cloudflare-deploy`, `deno-deploy`, `netlify-deploy`,
+`vercel-deploy`) do not exist and return `404`.
 
-#### `PATCH /api/opencode/connections/:id`
-Request body (any subset): `{ "name", "email", "apiKey", "accessToken", "refreshToken", "isActive", "priority", "proxyPoolId" (null/""/"__none__" clears), "enabledModels" }`.
-Response `200`: masked connection object. `404` if not found.
-
-#### `DELETE /api/opencode/connections/:id`
-Response `200`: `{ "ok": true, "id": "uuid" }`. `404` if not found.
-
-#### `GET /api/opencode/models`
-Response `200`:
-```json
-{
-  "models": [
-    { "id": "big-pickle", "fullId": "oc/big-pickle", "enabled": true },
-    { "id": "muse-spark-1.2-contributor-free", "fullId": "oc/muse-spark-1.2-contributor-free", "enabled": false }
-  ]
-}
-```
-
-#### `PATCH /api/opencode/models`
-Request body: `{ "id": "big-pickle", "enabled": false }` (also accepts `"model"` or `"ids": ["a", "b"]`). Immediately affects `GET /v1/models` and `POST /v1/*`.
-Response `200`:
-```json
-{
-  "ok": true,
-  "updated": [{ "id": "big-pickle", "fullId": "oc/big-pickle", "enabled": false }],
-  "models": [{ "id": "big-pickle", "fullId": "oc/big-pickle", "enabled": false }]
-}
-```
-
-### Proxy Pools
-
-Excluded routes (do not exist, return `404`): `cloudflare-deploy`, `deno-deploy`, `netlify-deploy`, `vercel-deploy`.
-
-#### `GET /api/proxy-pools`
-Response `200` (passwords are masked in `proxyUrlMasked`):
-```json
-{
-  "pools": [
-    {
-      "id": "uuid",
-      "name": "EU Residential",
-      "type": "http",
-      "proxyUrlMasked": "http://user:***@1.2.3.4:8080",
-      "protocol": "http",
-      "host": "1.2.3.4",
-      "port": "8080",
-      "username": "user",
-      "hasAuth": true,
-      "noProxy": "localhost",
-      "isActive": true,
-      "strictProxy": false,
-      "testStatus": "active",
-      "lastTestedAt": "2026-12-19T21:05:00.000Z",
-      "lastError": null,
-      "usageCount": 1,
-      "createdAt": "2026-12-19T21:00:00.000Z",
-      "updatedAt": "2026-12-19T21:05:00.000Z"
-    }
-  ]
-}
-```
-
-#### `POST /api/proxy-pools`
-Request body: `{ "name": "EU Residential", "proxyUrl": "http://user:pass@1.2.3.4:8080" }` OR `{ "name": "...", "protocol": "http", "host": "1.2.3.4", "port": 8080, "username": "user", "password": "pass" }`. Optional: `noProxy`, `type`, `isActive`, `strictProxy`.
-Response `201`: masked pool object.
-
-#### `PATCH /api/proxy-pools/:id`
-Request body (any subset): `name`, `proxyUrl` (or `protocol`/`host`/`port`/`username`/`password`), `noProxy`, `type`, `isActive`, `strictProxy`. Resets cached OpenCode TLS sessions when a pool in use changes.
-Response `200`: masked pool object + `"tlsSessionsReset": boolean`. `404` if not found.
-
-#### `DELETE /api/proxy-pools/:id`
-Clears `proxyPoolId` from all referencing connections (and `settings.providerStrategies.opencode` if matched), deletes the pool, and resets cached OpenCode TLS sessions.
-Response `200`: `{ "ok": true, "id": "uuid", "clearedConnections": 1, "tlsSessionsReset": true }`. `404` if not found.
-
-#### `POST /api/proxy-pools/:id/test`
-Request body (optional): `{ "timeoutMs": 6000, "targetUrl": "https://api.ipify.org?format=json" }` (`timeoutMs` clamped `1000..15000`). Persists `testStatus`, `lastTestedAt`, and `lastError` on the pool.
-Response `200`:
-```json
-{ "ok": true, "latencyMs": 142, "status": 200, "ip": "1.2.3.4", "error": null }
-```
-(On failure: `{ "ok": false, "latencyMs": 6002, "status": null, "ip": null, "error": "Timed out after 6000ms" }`.)
+- `GET /api/proxy-pools` → `{ pools: [ ...maskedPool ] }` (credentials masked in
+  `proxyUrlMasked`).
+- `POST /api/proxy-pools` — either `{ name, proxyUrl }` or `{ name, protocol,
+  host, port, username?, password? }`; optional `noProxy`, `type`, `isActive`,
+  `strictProxy`. `201` returns the masked pool.
+- `PATCH /api/proxy-pools/:id` — updates fields and resets cached OpenCode TLS
+  sessions when the pool is in use; returns the masked pool plus
+  `tlsSessionsReset`.
+- `DELETE /api/proxy-pools/:id` — clears `proxyPoolId` from referencing
+  connections (and `settings.providerStrategies.opencode`), deletes the pool,
+  and resets TLS sessions. Returns `{ ok, id, clearedConnections,
+  tlsSessionsReset }`.
+- `POST /api/proxy-pools/:id/test` — optional `{ timeoutMs, targetUrl }`
+  (`timeoutMs` clamped to `1000..15000`); persists `testStatus`, `lastTestedAt`,
+  `lastError`, and returns `{ ok, latencyMs, status, ip, error }`.
 
 ### Usage
 
-Excluded route (does not exist, returns `404`): `GET /api/usage/stream` (no SSE).
+`GET /api/usage/stream` is intentionally absent (`404`; no SSE).
 
-#### `GET /api/usage/stats?range=all`
-Query param `range` (`today`, `24h`, `7d`, `30d`, `60d`, `all`; default `all`; alias `period`).
-Response `200`:
-```json
-{
-  "range": "all",
-  "totalRequests": 42,
-  "successCount": 40,
-  "errorCount": 2,
-  "totalPromptTokens": 12000,
-  "totalCompletionTokens": 3500,
-  "totalTokens": 15500,
-  "avgLatencyMs": 412,
-  "byModel": [{ "model": "big-pickle", "requests": 42, "success": 40, "errors": 2, "promptTokens": 12000, "completionTokens": 3500, "totalTokens": 15500 }],
-  "byEndpoint": [{ "endpoint": "/v1/chat/completions", "requests": 40, "success": 38, "errors": 2, "totalTokens": 15500 }]
-}
-```
+- `GET /api/usage/stats?range=all` — range: `today`, `24h`, `7d`, `30d`, `60d`,
+  `all` (alias `period`). Returns totals plus `byModel` and `byEndpoint` arrays.
+- `GET /api/usage/history?range=7d` — 24 hourly buckets for `today`/`24h`, daily
+  buckets otherwise: `{ range, buckets: [{ key, label, requests, success,
+  errors, promptTokens, completionTokens, tokens, avgLatencyMs }] }`.
+- `GET /api/usage/logs?limit=50&offset=0&model=&status=` — `limit` `1..500`,
+  `status` `ok` or `error`. Returns `{ logs: [...], total, limit, offset }`
+  with `apiKeyMasked` and `apiKeyName` (never plaintext keys).
 
-#### `GET /api/usage/history?range=7d`
-Query param `range` (`today`, `24h`, `7d`, `30d`, `60d`, `all`; default `7d`). Hourly buckets (24) for `today`/`24h`, daily buckets otherwise.
-Response `200`:
-```json
-{
-  "range": "7d",
-  "buckets": [
-    { "key": "2026-12-19", "label": "Dec 19", "requests": 10, "success": 9, "errors": 1, "promptTokens": 2000, "completionTokens": 500, "tokens": 2500, "avgLatencyMs": 380 }
-  ]
-}
-```
+## Usage record schema
 
-#### `GET /api/usage/logs?limit=50&offset=0&model=&status=`
-Query params: `limit` (`1..500`, default `50`), `offset` (`>=0`, default `0`), `model` (optional stripped model id), `status` (`ok` or `error`, optional).
-Response `200`:
-```json
-{
-  "logs": [
-    {
-      "id": 42,
-      "timestamp": "2026-12-19T21:05:00.000Z",
-      "provider": "opencode",
-      "model": "big-pickle",
-      "endpoint": "/v1/chat/completions",
-      "connectionId": "noauth",
-      "apiKeyMasked": "sk-abcd1***ef23",
-      "apiKeyName": "My App",
-      "status": "ok",
-      "statusCode": 200,
-      "latencyMs": 390,
-      "promptTokens": 120,
-      "completionTokens": 45,
-      "totalTokens": 165
-    }
-  ],
-  "total": 42,
-  "limit": 50,
-  "offset": 0
-}
-```
+`usageRepo.saveRequestUsage()` records each `/v1` completion or error
+asynchronously (fire-and-forget, never blocks streaming) in `usageHistory`:
+
+| Column | Value |
+|---|---|
+| `timestamp` | ISO-8601 string |
+| `provider` | `"opencode"` |
+| `model` | stripped model id (e.g. `"big-pickle"`) or `null` |
+| `connectionId` | active OpenCode connection id (or `"noauth"`) or `null` |
+| `apiKey` | full API key string |
+| `endpoint` | `"/v1/models"`, `"/v1/chat/completions"`, `"/v1/responses"`, or `"/v1/messages"` |
+| `status` | `"ok"` (2xx) or `"error"` (non-2xx) |
+| `promptTokens` / `completionTokens` | parsed upstream usage (0 when unavailable) |
+| `tokens` (JSON) | `{ prompt_tokens, completion_tokens, input_tokens, output_tokens, total_tokens? }` |
+| `meta` (JSON) | `{ apiKeyId, apiKeyName, statusCode, latencyMs }` |
+
+`calculateCost()` is currently a stub returning `0`; a caller-supplied
+`entry.cost` is preserved.
+
+## Database & auth internals
+
+`src/lib/db/driver.js` selects a driver in order: `bun:sqlite` →
+`better-sqlite3` → `node:sqlite` (Node 22.5+) → `sql.js`. The declarative
+schema in `src/lib/db/schema.js` drives `syncSchemaFromTables()` (additive
+auto-sync); `SCHEMA_VERSION` must be bumped on every schema change so
+`migrate.js` takes a pre-change safety backup in `<DATA_DIR>/db/backups`.
+Destructive changes require a new versioned migration file.
+
+Tables: `_meta`, `settings`, `providerConnections`, `proxyPools`, `apiKeys`,
+`kv` (disabled models), `usageHistory`, `usageDaily`, `requestDetails`.
+
+Passwords are verified with `scryptSync` + `timingSafeEqual` (stored format
+`scrypt:<saltHex>:<hashHex>` in `settings.adminPasswordHash`). Session cookies
+are `<exp>.<uuid>.<base64url HMAC-SHA256>`, 7-day TTL, verified with
+`timingSafeEqual`; forged or expired cookies are rejected with `401`.
+`ADMIN_PASSWORD` (or legacy `INITIAL_PASSWORD`) takes precedence over the
+stored hash; the built-in default is `"ocrouter"`.
+
+## Verification
+
+`npm run smoke` runs three self-contained suites against scratch `DATA_DIR`s
+and a local mock upstream (no credentials or external network needed):
+
+- `npm test` (`scripts/smoke-test.mjs`) — `/health`, driver, SQLite creation,
+  login/session cookies, static serving, traversal rejection, logout, SIGTERM.
+- `npm run test:v1` (`scripts/smoke-v1.mjs`) — proxy forwarding, API-key gate
+  and access control, `/v1/models`, chat/responses/messages routing, streaming
+  and non-streaming, fingerprint/session headers, usage persistence.
+- `npm run test:admin` (`scripts/smoke-admin.mjs`) — unauthenticated `401`
+  coverage on all admin routes, endpoint discovery, key/connection/proxy-pool
+  CRUD, credential masking, model toggles, proxy/model tests, usage endpoints.
